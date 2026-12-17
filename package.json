@@ -1,0 +1,94 @@
+{
+  "name": "docdeck",
+  "productName": "DocDeck",
+  "version": "1.0.0",
+  "description": "文档舱 DocDeck —— 本地优先的桌面文档管理与写作工具（Electron）",
+  "author": "DocDeck",
+  "license": "MIT",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "test": "node --test test/*.test.mjs",
+    "smoke": "node scripts/run-smoke.js",
+    "test:all": "npm test && npm run smoke",
+    "vendor": "node scripts/copy-vendor.js",
+    "icons": "node scripts/make-icons.js",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --win",
+    "dist:mac": "electron-builder --mac",
+    "dist:linux": "electron-builder --linux"
+  },
+  "dependencies": {
+    "highlight.js": "11.13.0",
+    "markdown-it": "15.1.0"
+  },
+  "devDependencies": {
+    "@highlightjs/cdn-assets": "11.13.0",
+    "electron": "37.10.3",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.docdeck.desktop",
+    "productName": "DocDeck",
+    "copyright": "Copyright © 2026 DocDeck",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!**/node_modules/**/*",
+      "node_modules/highlight.js/**/*",
+      "node_modules/markdown-it/**/*",
+      "node_modules/uc.micro/**/*",
+      "node_modules/entities/**/*",
+      "node_modules/linkify-it/**/*",
+      "node_modules/mdurl/**/*",
+      "node_modules/punycode.js/**/*"
+    ],
+    "asar": true,
+    "asarUnpack": [],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "DocDeck-${version}-win-${arch}-setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "文档舱 DocDeck",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "DocDeck-${version}-win-${arch}-setup.${ext}"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.icns",
+      "artifactName": "DocDeck-${version}-mac-${arch}.${ext}"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Office",
+      "icon": "build/icons",
+      "artifactName": "DocDeck-${version}-linux-${arch}.${ext}"
+    }
+  }
+}

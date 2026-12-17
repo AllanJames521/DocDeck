@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self'; media-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none'">
+  <title>文档舱 DocDeck</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles/base.css">
+  <link rel="stylesheet" href="styles/layout.css">
+  <link rel="stylesheet" href="styles/sidebar.css">
+  <link rel="stylesheet" href="styles/editor.css">
+  <link rel="stylesheet" href="styles/settings.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <div class="app-body">
+      <aside class="sidebar" id="sidebar" aria-label="文档导航"></aside>
+      <div class="resizer" id="resizer-left" role="separator" aria-orientation="vertical" aria-label="调整侧栏宽度" title="拖动调整侧栏宽度，双击恢复默认"></div>
+      <main class="main">
+        <div class="main-doc" id="main-doc" hidden>
+          <header class="topbar" id="topbar">
+            <div class="topbar-left">
+              <button type="button" class="icon-btn" id="btn-toggle-sidebar" title="切换侧栏（Ctrl+\）" aria-label="切换侧栏"></button>
+              <div class="topbar-title-wrap">
+                <div class="doc-title" id="doc-title"></div>
+                <div class="doc-path" id="doc-path"></div>
+              </div>
+            </div>
+            <div class="topbar-actions">
+              <button type="button" class="btn btn-ghost btn-save" id="btn-save" title="保存文档（Ctrl+S）"></button>
+              <button type="button" class="btn btn-ghost btn-save" id="btn-export" title="导出为 Markdown / HTML / PDF"></button>
+              <span class="topbar-sep"></span>
+              <button type="button" class="icon-btn" id="btn-theme" title="切换主题" aria-label="切换主题"></button>
+              <button type="button" class="icon-btn" id="btn-more" title="更多操作" aria-label="更多操作"></button>
+            </div>
+          </header>
+          <div id="doc-banner-host"></div>
+          <div class="doc-area">
+            <div class="editor-scroll" id="editor-scroll">
+              <div class="editor-inner">
+                <div id="editor-mount" class="editor-mount"></div>
+              </div>
+            </div>
+            <aside class="outline" id="outline" aria-label="文档大纲"></aside>
+          </div>
+        </div>
+        <div class="overlay-view" id="overlay-view" hidden></div>
+      </main>
+    </div>
+    <footer class="statusbar" id="statusbar">
+      <div class="status-left">
+        <span class="status-item"><span class="status-dot" id="status-dot"></span><span class="status-text" id="status-save">就绪</span></span>
+        <span class="status-sep"></span>
+        <span class="status-item"><span class="status-text" id="status-ws">未选择存储目录</span></span>
+      </div>
+      <div class="status-right">
+        <button type="button" class="status-btn" id="status-outline-toggle" title="切换大纲（Ctrl+Shift+\）"></button>
+        <span class="status-sep"></span>
+        <span class="status-item" id="status-count"></span>
+        <span class="status-item" id="status-read"></span>
+      </div>
+    </footer>
+  </div>
+  <div id="lightbox-root"></div>
+  <div id="toast-root" class="toast-root"></div>
+
+  <script src="vendor/highlight.min.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

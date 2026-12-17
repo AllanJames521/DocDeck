@@ -1,0 +1,335 @@
+/* ==========================================================================
+   设置对话框、快捷键一览、关于
+   ========================================================================== */
+
+.settings {
+  display: flex;
+  flex-direction: column;
+}
+.settings-section {
+  padding: 6px 0 14px;
+  border-bottom: 1px solid var(--border);
+}
+.settings-section:last-child {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+.settings-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 9px 0;
+}
+.settings-row.align-top {
+  align-items: flex-start;
+}
+.settings-row-info {
+  flex: 1;
+  min-width: 0;
+}
+.settings-row-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1.45;
+}
+.settings-row-desc {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-3);
+  word-break: break-word;
+}
+.settings-row-desc.mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  user-select: text;
+}
+.settings-row-ctrl {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.settings-row-ctrl .select-input {
+  width: 140px;
+  height: 32px;
+  font-size: 13px;
+}
+.settings-row-ctrl .btn {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+.settings-range {
+  width: 132px;
+  height: 22px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.settings-range-val {
+  min-width: 46px;
+  text-align: right;
+  font-size: 12.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.settings-preview {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-soft);
+  color: var(--text);
+  line-height: 1.7;
+  user-select: text;
+}
+.settings-preview-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+.settings-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-top: 8px;
+}
+.settings-stat {
+  padding: 10px 8px;
+  border-radius: 9px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  text-align: center;
+}
+.settings-stat b {
+  display: block;
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--text);
+  line-height: 1.3;
+}
+.settings-stat span {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.settings-note {
+  margin-top: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.settings-note.is-warn {
+  background: var(--warn-soft);
+  border-color: transparent;
+  color: var(--warn-text);
+}
+
+/* 快捷键一览 */
+.shortcut-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 26px;
+}
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px dashed var(--border);
+  font-size: 12.5px;
+}
+.shortcut-name {
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  color: var(--text-3);
+  font-size: 11px;
+}
+.shortcut-group-title {
+  grid-column: 1 / -1;
+  margin: 12px 0 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+}
+
+/* 关于 */
+.about {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 6px 0 4px;
+}
+.about-logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 68px;
+  height: 68px;
+  border-radius: 19px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+.about-name {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+.about-ver {
+  font-size: 12.5px;
+  color: var(--text-3);
+  margin-bottom: 14px;
+}
+.about-desc {
+  max-width: 380px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-2);
+  margin-bottom: 16px;
+}
+.about-meta {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-2);
+  text-align: left;
+}
+.about-meta span {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.about-meta b {
+  font-weight: 500;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.about-foot {
+  margin-top: 14px;
+  font-size: 12px;
+  color: var(--text-3);
+  line-height: 1.6;
+}
+
+@media (max-width: 1180px) {
+  .shortcut-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 移动节点对话框 */
+.move-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 300px;
+  overflow-y: auto;
+  margin: 0 -6px;
+  padding: 2px 6px;
+}
+.move-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  text-align: left;
+  color: var(--text);
+  font-size: 13px;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.move-item:hover:not([disabled]) {
+  background: var(--bg-hover);
+}
+.move-item.is-selected {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.move-item.is-current,
+.move-item[disabled] {
+  opacity: 0.62;
+  cursor: default;
+}
+.move-ico {
+  display: inline-flex;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+.move-item.is-selected .move-ico {
+  color: var(--accent);
+}
+.move-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.move-path {
+  flex-shrink: 0;
+  max-width: 55%;
+  font-size: 11.5px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.move-current {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-3);
+}
+.move-hint {
+  padding: 18px 8px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
