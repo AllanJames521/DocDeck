@@ -838,3 +838,197 @@ html[data-theme="dark"] .onboard-bg span {
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================== 应用背景图层 ============================== */
+
+.app {
+  position: relative;
+  isolation: isolate;
+}
+.app-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-position: center center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+.app-bg.is-on {
+  opacity: 1;
+}
+/* 主题色遮罩：随浅色 / 深色主题自动变化，强度由 --bg-mask-alpha 控制 */
+.app-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--bg-app);
+  opacity: var(--bg-mask-alpha, 0.45);
+}
+.app-body,
+.statusbar {
+  position: relative;
+  z-index: 1;
+}
+/* 启用背景图时各区域使用半透明主题底色，保留主题配色体系并保证文字可读 */
+.app.has-app-bg .sidebar {
+  background: color-mix(in srgb, var(--bg-sidebar) 88%, transparent);
+}
+.app.has-app-bg .main {
+  background: color-mix(in srgb, var(--bg) 84%, transparent);
+}
+.app.has-app-bg .editor-scroll {
+  background: transparent;
+}
+.app.has-app-bg .topbar,
+.app.has-app-bg .md-toolbar {
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
+  backdrop-filter: blur(8px);
+}
+.app.has-app-bg .outline {
+  background: color-mix(in srgb, var(--bg) 76%, transparent);
+}
+.app.has-app-bg .statusbar {
+  background: color-mix(in srgb, var(--bg-sidebar) 84%, transparent);
+  backdrop-filter: blur(8px);
+}
+.app.has-app-bg .overlay-view {
+  background: color-mix(in srgb, var(--bg-app) 80%, transparent);
+}
+.app.has-app-bg .onboard-bg {
+  opacity: 0.4;
+}
+
+/* ============================== Markdown 操作工具栏 ============================== */
+
+.md-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-height: 40px;
+  padding: 5px 14px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  z-index: 4;
+  user-select: none;
+}
+.md-tb-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.md-tb-group[hidden],
+.md-tb-heading-sep[hidden] {
+  display: none !important;
+}
+.md-tb-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+.md-tb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 5px;
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  transition: background-color 0.13s ease, color 0.13s ease;
+  flex-shrink: 0;
+}
+.md-tb-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.md-tb-btn:active:not(:disabled) {
+  background: var(--border);
+}
+.md-tb-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.md-tb-btn.is-active:hover:not(:disabled) {
+  background: var(--accent-soft-2);
+  color: var(--accent);
+}
+.md-tb-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.md-tb-btn:focus-visible,
+.md-tb-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.md-tb-btn svg {
+  flex-shrink: 0;
+}
+.md-tb-color {
+  gap: 3px;
+  padding: 0 4px;
+}
+.md-color-a {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  color: currentColor;
+}
+.md-color-bar {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.md-tb-color.has-color {
+  color: var(--text);
+}
+.md-tb-hl span {
+  font-size: 12px;
+}
+.md-tb-spacer {
+  flex: 1;
+  min-width: 8px;
+}
+.md-tb-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: var(--bg-elev);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.13s ease, color 0.13s ease, border-color 0.13s ease;
+}
+.md-tb-copy:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.md-tb-copy:active {
+  background: var(--border);
+}
+@media (max-width: 720px) {
+  .md-tb-hl span {
+    display: none;
+  }
+  .md-tb-copy span {
+    display: none;
+  }
+}

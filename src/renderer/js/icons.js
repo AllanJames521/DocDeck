@@ -56,7 +56,15 @@ const P = {
   maximize: '<path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/>',
   keyboard: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
   layers: '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>',
-  shield: '<path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/>'
+  shield: '<path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/>',
+  indent: '<path d="M11 6h9M11 12h9M11 18h9"/><path d="m3 9 3 3-3 3"/>',
+  outdent: '<path d="M11 6h9M11 12h9M11 18h9"/><path d="m6 9-3 3 3 3"/>',
+  textColor: '<path d="M6 16 11 4h2l5 12"/><path d="M8 11.5h8"/><path d="M4 20h16"/>',
+  alignLeft: '<path d="M4 6h16M4 12h10M4 18h13"/>',
+  alignCenter: '<path d="M4 6h16M7 12h10M6 18h12"/>',
+  alignRight: '<path d="M4 6h16M10 12h10M7 18h13"/>',
+  alignJustify: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  highlight: '<path d="M4 20h16"/><path d="m8 16 8-11 4 3-8 11z"/>'
 };
 
 export function icon(name, size = 16, extraClass = '') {

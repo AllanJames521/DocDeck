@@ -14,6 +14,7 @@
 </head>
 <body>
   <div id="app" class="app">
+    <div class="app-bg" id="app-bg" aria-hidden="true"></div>
     <div class="app-body">
       <aside class="sidebar" id="sidebar" aria-label="文档导航"></aside>
       <div class="resizer" id="resizer-left" role="separator" aria-orientation="vertical" aria-label="调整侧栏宽度" title="拖动调整侧栏宽度，双击恢复默认"></div>
@@ -35,6 +36,7 @@
               <button type="button" class="icon-btn" id="btn-more" title="更多操作" aria-label="更多操作"></button>
             </div>
           </header>
+          <div id="md-toolbar" class="md-toolbar" role="toolbar" aria-label="Markdown 格式工具栏"></div>
           <div id="doc-banner-host"></div>
           <div class="doc-area">
             <div class="editor-scroll" id="editor-scroll">
@@ -65,7 +67,6 @@
   <div id="lightbox-root"></div>
   <div id="toast-root" class="toast-root"></div>
 
-  <script src="vendor/highlight.min.js"></script>
   <script type="module" src="js/app.js"></script>
 </body>
 </html>

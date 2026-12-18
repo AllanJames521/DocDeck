@@ -60,9 +60,105 @@ function parseDocdeckMeta(title) {
   return meta;
 }
 
-/** 仅允许 <u>、<br> 两种原始内联标签，其余 '<' 一律转义，避免外部 Markdown 注入脚本 */
+const DEFAULT_HEADING_HL = '#fff3b0';
+const HEADING_ALIGNS = ['left', 'center', 'right', 'justify'];
+const HEADING_META_COMMENT_RE = /^<!--\s*docdeck:([^>]*?)-->\s*$/;
+const INDENT_META_RE = /^<!--\s*docdeck:indent=(\d+)\s*-->$/;
+
+function trimTokenTailSpace(token) {
+  if (!token || !Array.isArray(token.children) || !token.children.length) return;
+  const last = token.children[token.children.length - 1];
+  if (last && last.type === 'text' && typeof last.content === 'string') {
+    last.content = last.content.replace(/[ \t\u3000]+$/, '');
+  }
+}
+
+/** 从 inline token 中提取段落缩进元数据并移除注释节点（最大 8 级） */
+function extractInlineIndent(token) {
+  if (!token || !Array.isArray(token.children)) return 0;
+  const idx = token.children.findIndex((c) => c.type === 'html_inline' && INDENT_META_RE.test(String(c.content || '').trim()));
+  if (idx < 0) return 0;
+  const m = INDENT_META_RE.exec(String(token.children[idx].content || '').trim());
+  token.children.splice(idx, 1);
+  trimTokenTailSpace(token);
+  const n = parseInt(m[1], 10);
+  return Number.isFinite(n) ? Math.min(8, Math.max(0, n)) : 0;
+}
+
+function normalizeColor(value) {
+  const s = String(value == null ? '' : value).trim().toLowerCase();
+  if (!s) return '';
+  if (/^#[0-9a-f]{6}$/.test(s)) return s;
+  if (/^#[0-9a-f]{3}$/.test(s)) {
+    return `#${s
+      .slice(1)
+      .split('')
+      .map((c) => c + c)
+      .join('')}`;
+  }
+  const m = /^rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})(?:\s*[,/]\s*[\d.]+%?)?\s*\)$/.exec(s);
+  if (m) {
+    const rgb = [m[1], m[2], m[3]].map((n) => Math.max(0, Math.min(255, parseInt(n, 10))));
+    return `#${rgb.map((n) => n.toString(16).padStart(2, '0')).join('')}`;
+  }
+  return '';
+}
+
+function parseHeadingMetaComment(text) {
+  const meta = { align: 'left', highlight: false, highlightColor: DEFAULT_HEADING_HL };
+  const m = HEADING_META_COMMENT_RE.exec(String(text || '').trim());
+  if (!m) return meta;
+  for (const part of m[1].split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim().toLowerCase();
+    const val = part.slice(eq + 1).trim();
+    if (key === 'align' && HEADING_ALIGNS.includes(val.toLowerCase())) meta.align = val.toLowerCase();
+    else if (key === 'hl') meta.highlight = val === '1' || val.toLowerCase() === 'true';
+    else if (key === 'hlc') {
+      const c = normalizeColor(val);
+      if (c) meta.highlightColor = c;
+    }
+  }
+  return meta;
+}
+
+function contrastText(bg) {
+  const c = normalizeColor(bg);
+  if (!c) return '';
+  const lin = [1, 3, 5].map((i) => {
+    const v = parseInt(c.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  const L = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  return L > 0.42 ? '#1c2230' : '#ffffff';
+}
+
+/** 允许保留的原始行内 HTML：仅 <u>、<br>、带纯色样式的 <span>、DocDeck 标题元数据注释 */
+function isAllowedRawTag(tag) {
+  if (/^<br\s*\/?>$/i.test(tag)) return true;
+  if (/^<\/?u>$/i.test(tag)) return true;
+  if (/^<span\s+style=["']color:\s*#[0-9a-f]{3,6};?\s*["']>$/i.test(tag)) return true;
+  if (/^<\/span>$/i.test(tag)) return true;
+  if (/^<!--\s*docdeck:[a-z0-9=;#_\-\s.]+-->$/i.test(tag)) return true;
+  return false;
+}
+
+/** 仅允许 <u>、<br>、颜色 <span>、标题元数据注释等受控原始内联标签，其余 '<' 一律转义，避免外部 Markdown 注入脚本 */
 function restrictRawHtml(markdown) {
-  return String(markdown || '').replace(/<(?!\/?u>|<br\s*\/?>)/gi, '&lt;');
+  const src = String(markdown || '');
+  let out = '';
+  let last = 0;
+  let m;
+  const re = /<[^>]*>/g;
+  while ((m = re.exec(src))) {
+    out += src.slice(last, m.index).replace(/</g, '&lt;');
+    const tag = m[0];
+    out += isAllowedRawTag(tag) ? tag : tag.replace(/</g, '&lt;');
+    last = m.index + tag.length;
+  }
+  out += src.slice(last).replace(/</g, '&lt;');
+  return out;
 }
 
 /**
@@ -119,6 +215,49 @@ function renderMarkdownToHtml(markdown, options = {}) {
     return `<span class="${cls}"${style}><img src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" loading="lazy"></span>`;
   };
 
+  md.renderer.rules.heading_open = (tokens, idx) => {
+    const token = tokens[idx];
+    const inline = tokens[idx + 1];
+    const meta = { align: 'left', highlight: false, highlightColor: DEFAULT_HEADING_HL };
+    if (inline && Array.isArray(inline.children)) {
+      const mi = inline.children.findIndex((c) => c.type === 'html_inline' && HEADING_META_COMMENT_RE.test(String(c.content || '').trim()));
+      if (mi >= 0) {
+        const parsed = parseHeadingMetaComment(inline.children[mi].content);
+        meta.align = parsed.align;
+        meta.highlight = parsed.highlight;
+        meta.highlightColor = parsed.highlightColor;
+        inline.children.splice(mi, 1);
+        trimTokenTailSpace(inline);
+      }
+    }
+    let cls = 'dd-heading';
+    if (meta.align !== 'left') cls += ` dd-align-${meta.align}`;
+    let style = '';
+    if (meta.highlight) {
+      cls += ' dd-heading-hl';
+      style = ` style="background-color:${meta.highlightColor};color:${contrastText(meta.highlightColor)}"`;
+    }
+    return `<${token.tag} class="${cls}"${style}>`;
+  };
+
+  md.renderer.rules.heading_close = (tokens, idx) => `</${tokens[idx].tag}>\n`;
+
+  md.renderer.rules.paragraph_open = (tokens, idx) => {
+    const token = tokens[idx];
+    const inline = tokens[idx + 1];
+    const indent = extractInlineIndent(inline);
+    if (token.hidden) return '';
+    return indent ? `<p style="margin-left:${indent * 2}em">` : '<p>';
+  };
+  md.renderer.rules.paragraph_close = (tokens, idx) => (tokens[idx].hidden ? '' : '</p>\n');
+
+  md.renderer.rules.list_item_open = (tokens, idx) => {
+    let j = idx + 1;
+    while (j < tokens.length && tokens[j].type !== 'inline' && tokens[j].type !== 'list_item_close') j += 1;
+    const indent = tokens[j] && tokens[j].type === 'inline' ? extractInlineIndent(tokens[j]) : 0;
+    return indent ? `<li style="margin-left:${indent * 2}em">` : '<li>';
+  };
+
   md.renderer.rules.link_open = (tokens, idx) => {
     const token = tokens[idx];
     const href = token.attrGet('href') || '';
@@ -127,10 +266,10 @@ function renderMarkdownToHtml(markdown, options = {}) {
   };
 
   let html = md.render(restrictRawHtml(markdown), {});
-  // 任务列表渲染为可视复选框
-  html = html.replace(/<li>\[([ xX])\]\s*/g, (m, mark) => {
+  // 任务列表渲染为可视复选框（保留缩进内联样式）
+  html = html.replace(/<li( style="[^"]*")?>\[([ xX])\]\s*/g, (m, style, mark) => {
     const checked = mark.toLowerCase() === 'x';
-    return `<li class="task-item"><span class="task-check${checked ? ' checked' : ''}" aria-hidden="true"></span>`;
+    return `<li class="task-item"${style || ''}><span class="task-check${checked ? ' checked' : ''}" aria-hidden="true"></span>`;
   });
   return html;
 }
@@ -203,6 +342,12 @@ body {
 }
 .doc > :first-child { margin-top: 0; }
 h1, h2, h3, h4, h5, h6 { line-height: 1.35; font-weight: 700; margin: 1.6em 0 0.6em; letter-spacing: -0.01em; }
+.dd-align-left { text-align: left; }
+.dd-align-center { text-align: center; }
+.dd-align-right { text-align: right; }
+.dd-align-justify { text-align: justify; }
+.dd-heading-hl { padding: 0.14em 0.5em; border-radius: 8px; }
+h1.dd-heading-hl, h2.dd-heading-hl { border-bottom-color: color-mix(in srgb, currentColor 20%, transparent); }
 h1 { font-size: 2em; padding-bottom: 0.3em; border-bottom: 1px solid var(--border); }
 h2 { font-size: 1.55em; padding-bottom: 0.25em; border-bottom: 1px solid var(--border); }
 h3 { font-size: 1.28em; }
@@ -467,5 +612,8 @@ module.exports = {
   makeImageEmbedder,
   parseDocdeckMeta,
   restrictRawHtml,
+  parseHeadingMetaComment,
+  normalizeColor,
+  contrastText,
   EXPORT_CSS
 };

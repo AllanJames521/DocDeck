@@ -23,7 +23,9 @@ const DEFAULTS = {
   expanded: {},
   windowBounds: null,
   lastDoc: null,
-  deleteMode: 'trash' // trash | permanent
+  deleteMode: 'trash', // trash | permanent
+  backgroundImage: null, // userData/backgrounds 下的文件名
+  backgroundMask: 45 // 背景图上主题色遮罩强度（0-90）
 };
 
 const ALLOWED_KEYS = new Set(Object.keys(DEFAULTS));
@@ -44,13 +46,17 @@ class ConfigStore {
         const merged = { ...DEFAULTS };
         for (const key of ALLOWED_KEYS) {
           if (parsed[key] !== undefined && parsed[key] !== null) merged[key] = parsed[key];
-          else if (key === 'workspaceRoot' || key === 'lastDoc' || key === 'windowBounds') {
+          else if (key === 'workspaceRoot' || key === 'lastDoc' || key === 'windowBounds' || key === 'backgroundImage') {
             if (parsed[key] === null) merged[key] = null;
           }
         }
         // 类型兜底
         merged.recentRoots = Array.isArray(merged.recentRoots) ? merged.recentRoots.filter((p) => typeof p === 'string') : [];
         merged.expanded = merged.expanded && typeof merged.expanded === 'object' ? merged.expanded : {};
+        if (merged.backgroundImage !== null && (typeof merged.backgroundImage !== 'string' || !/^bg-[a-z0-9-]+\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(merged.backgroundImage))) {
+          merged.backgroundImage = null;
+        }
+        merged.backgroundMask = Number.isFinite(Number(merged.backgroundMask)) ? Math.min(90, Math.max(0, Number(merged.backgroundMask))) : DEFAULTS.backgroundMask;
         this.data = merged;
       }
     } catch (e) {
@@ -74,6 +80,16 @@ class ConfigStore {
     if (!patch || typeof patch !== 'object') return this.get();
     for (const [key, value] of Object.entries(patch)) {
       if (!ALLOWED_KEYS.has(key)) continue;
+      if (key === 'backgroundImage') {
+        if (value === null) this.data[key] = null;
+        else if (typeof value === 'string' && /^bg-[a-z0-9-]+\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(value)) this.data[key] = value;
+        continue;
+      }
+      if (key === 'backgroundMask') {
+        const n = Number(value);
+        this.data[key] = Number.isFinite(n) ? Math.min(90, Math.max(0, Math.round(n))) : DEFAULTS.backgroundMask;
+        continue;
+      }
       this.data[key] = value;
     }
     this.save();

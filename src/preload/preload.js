@@ -43,6 +43,10 @@ contextBridge.exposeInMainWorld('docdeck', {
   settings: {
     update: (patch) => call('config:update', patch)
   },
+  background: {
+    choose: () => call('bg:choose'),
+    clear: () => call('bg:clear')
+  },
   workspace: {
     chooseFolder: (opts) => call('ws:choose-folder', opts),
     validate: (dir) => call('ws:validate', dir),

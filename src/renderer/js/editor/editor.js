@@ -10,11 +10,20 @@ import {
   serializeBlocks,
   sanitizeInlineHtml,
   normalizeLang,
-  htmlToPlainText
+  htmlToPlainText,
+  blocksToPlainText,
+  normalizeColor,
+  DEFAULT_HEADING_HL,
+  HEADING_ALIGNS,
+  normalizeHeadingProps,
+  contrastText,
+  validateLinkUrl,
+  normalizeIndent,
+  MAX_INDENT
 } from '../lib/markdown.js';
 import { assetUrl, escapeHtml, deepClone } from '../lib/dom.js';
 import { icon } from '../icons.js';
-import { toast } from '../dialogs.js';
+import { toast, openModal, addButtons } from '../dialogs.js';
 import { highlightCode, buildLangOptions } from './code.js';
 import {
   textLength,
@@ -27,7 +36,10 @@ import {
   dehydrateInline,
   splitAtCaret,
   insertHtmlAtCaret,
-  isImageFile
+  isImageFile,
+  rangeFromOffsets,
+  textInOffsets,
+  lineStartOffsets
 } from './caret.js';
 
 let idSeq = 0;
@@ -38,9 +50,11 @@ function newId(prefix = 'b') {
 
 const BLOCK_COMMANDS = [
   { id: 'paragraph', label: '正文', desc: '普通段落文本', icon: 'fileText', keys: 'zhengwen paragraph text p' },
+  { id: 'heading', label: '标题', desc: '可设置对齐方式与行高亮颜色', icon: 'heading', keys: 'biaoti heading title h' },
   { id: 'h1', label: '标题 1', desc: '文档大标题', icon: 'heading', keys: 'h1 biaoti title' },
   { id: 'h2', label: '标题 2', desc: '章节标题', icon: 'heading', keys: 'h2 biaoti title' },
   { id: 'h3', label: '标题 3', desc: '小节标题', icon: 'heading', keys: 'h3 biaoti title' },
+  { id: 'link', label: '链接', desc: '插入可点击跳转的链接', icon: 'link', keys: 'lianjie link url chaolianjie' },
   { id: 'quote', label: '引用', desc: '引用一段文字或格言', icon: 'quote', keys: 'yinyong quote blockquote' },
   { id: 'code', label: '代码块', desc: '带语言选择与语法高亮', icon: 'code', keys: 'daima code' },
   { id: 'image', label: '图片', desc: '从本地选择图片插入', icon: 'image', keys: 'tupian image img picture' },
@@ -50,6 +64,12 @@ const BLOCK_COMMANDS = [
   { id: 'table', label: '表格', desc: '插入一个 3 列的表格', icon: 'table', keys: 'biaoge table' },
   { id: 'hr', label: '分割线', desc: '一条水平分隔线', icon: 'minus', keys: 'fengexian hr divider' }
 ];
+
+const HEADING_HL_COLORS = ['#fff3b0', '#dbeafe', '#dcfce7', '#fee2e2', '#ede9fe', '#fce7f3'];
+
+function escapeAttr(str) {
+  return escapeHtml(str == null ? '' : str).replace(/'/g, '&#39;');
+}
 
 function isEmptyHtml(html) {
   return String(html || '').replace(/<br\s*\/?>/gi, '').replace(/<[^>]+>/g, '').replace(/&nbsp;|\u00a0/g, ' ').trim() === '';
@@ -81,6 +101,8 @@ export class BlockEditor {
     this._historyTimer = null;
     this._composing = false;
     this._panel = null;
+    this._linkPopover = null;
+    this._linkPopoverAnchor = null;
     this._bind();
     this.blocks = [this.makeParagraph()];
     this.renderAll();
@@ -103,10 +125,13 @@ export class BlockEditor {
     switch (b.type) {
       case 'paragraph':
         b.html = sanitizeInlineHtml(b.html || '');
+        if (normalizeIndent(b.indent)) b.indent = normalizeIndent(b.indent);
+        else delete b.indent;
         break;
       case 'heading':
         b.level = Math.min(6, Math.max(1, parseInt(b.level, 10) || 1));
         b.html = sanitizeInlineHtml(b.html || '');
+        normalizeHeadingProps(b);
         break;
       case 'quote':
         b.children = (b.children && b.children.length ? b.children : [{ type: 'paragraph', html: '' }])
@@ -127,11 +152,16 @@ export class BlockEditor {
       case 'list': {
         b.ordered = Boolean(b.ordered);
         const items = b.items && b.items.length ? b.items : [{ html: '', checked: null }];
-        b.items = items.map((it) => ({
-          id: it.id || newId('li'),
-          html: sanitizeInlineHtml(it.html || ''),
-          checked: it.checked === true ? true : it.checked === false ? false : null
-        }));
+        b.items = items.map((it) => {
+          const item = {
+            id: it.id || newId('li'),
+            html: sanitizeInlineHtml(it.html || ''),
+            checked: it.checked === true ? true : it.checked === false ? false : null
+          };
+          const ind = normalizeIndent(it.indent);
+          if (ind) item.indent = ind;
+          return item;
+        });
         break;
       }
       case 'table': {
@@ -281,6 +311,7 @@ export class BlockEditor {
   /* ============================== 渲染 ============================== */
 
   renderAll(opts = {}) {
+    this.closeLinkPopover();
     const frag = document.createDocumentFragment();
     for (const b of this.blocks) frag.appendChild(this.renderBlock(b));
     this.mount.replaceChildren(frag);
@@ -318,6 +349,23 @@ export class BlockEditor {
     wrap.dataset.type = b.type || 'paragraph';
     if (kind === 'h') {
       wrap.dataset.level = String(level || 1);
+      const align = HEADING_ALIGNS.includes(b.align) ? b.align : 'left';
+      wrap.dataset.align = align;
+      if (b.highlight === true) {
+        const hlColor = normalizeColor(b.highlightColor) || DEFAULT_HEADING_HL;
+        wrap.classList.add('is-hl');
+        wrap.dataset.hl = '1';
+        wrap.style.setProperty('--heading-hl', hlColor);
+        wrap.style.setProperty('--heading-hl-fg', contrastText(hlColor));
+      } else {
+        wrap.dataset.hl = '0';
+      }
+    } else {
+      const ind = normalizeIndent(b.indent);
+      if (ind) {
+        wrap.dataset.indent = String(ind);
+        wrap.style.marginLeft = `${ind * 2}em`;
+      }
     }
     const gutter = document.createElement('div');
     gutter.className = 'blk-gutter';
@@ -366,6 +414,11 @@ export class BlockEditor {
       const row = document.createElement('div');
       row.className = 'list-item';
       row.dataset.itemId = it.id;
+      const ind = normalizeIndent(it.indent);
+      if (ind) {
+        row.dataset.indent = String(ind);
+        row.style.marginLeft = `${ind * 1.6}em`;
+      }
       if (isTask && it.checked === true) row.classList.add('is-checked');
       const marker = document.createElement('div');
       marker.className = 'list-marker';
@@ -905,6 +958,11 @@ export class BlockEditor {
 
     // 点击外部清理选中 / 关闭浮层
     this._onDocMouseDown = (e) => {
+      if (this._linkPopover && !this._linkPopover.contains(e.target)) {
+        if (!(e.target.closest && e.target.closest('a[href]') && this.mount.contains(e.target))) {
+          this.closeLinkPopover();
+        }
+      }
       if (!this.mount.contains(e.target)) {
         if (this.selectedId) this.setSelected(null);
       }
@@ -1001,6 +1059,15 @@ export class BlockEditor {
     }
   }
 
+  /** 语法高亮库异步加载完成后，重新渲染全部代码块的高亮层 */
+  refreshCodeHighlights() {
+    this.mount.querySelectorAll('.blk-code').forEach((wrap) => {
+      const loc = this.locateBlock(wrap.dataset.id);
+      const codeEl = wrap.querySelector('.code-hl code');
+      if (loc && loc.block.type === 'code' && codeEl) this.fillCodeElement(codeEl, loc.block);
+    });
+  }
+
   applyCodePrefs() {
     const cfg = this.ctx.getConfig();
     this.mount.querySelectorAll('.blk-code').forEach((wrap) => {
@@ -1022,14 +1089,16 @@ export class BlockEditor {
     const t = e.target;
     if (!t || !t.closest) return;
 
-    // 链接：默认不跳转
+    // 链接：Ctrl/Cmd+点击直接打开；普通点击弹出链接操作面板
     const link = t.closest('a[href]');
     if (link && this.mount.contains(link)) {
       e.preventDefault();
+      const href = link.getAttribute('href') || '';
       if (e.ctrlKey || e.metaKey) {
-        this.ctx.api.openExternal(link.getAttribute('href')).catch((err) => toast(err.message || '无法打开链接', 'error'));
+        this.closeLinkPopover();
+        this.openExternalLink(href);
       } else {
-        toast('按住 Ctrl 并点击可在浏览器中打开链接', 'info', 1800);
+        this.openLinkPopover(link, href);
       }
       return;
     }
@@ -1140,6 +1209,13 @@ export class BlockEditor {
   }
 
   _onDblClick(e) {
+    const link = e.target.closest && e.target.closest('a[href]');
+    if (link && this.mount.contains(link)) {
+      e.preventDefault();
+      this.closeLinkPopover();
+      this.openExternalLink(link.getAttribute('href') || '');
+      return;
+    }
     const img = e.target.closest && e.target.closest('.blk-image img');
     if (img) {
       const fig = img.closest('.blk-image');
@@ -1315,6 +1391,11 @@ export class BlockEditor {
       if (k === 'e') {
         e.preventDefault();
         this.toggleInline('code');
+        return;
+      }
+      if (k === 'k' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        this.openLinkDialog({ mode: 'insert' });
         return;
       }
       if (k === 'x' && e.shiftKey) {
@@ -1862,20 +1943,644 @@ export class BlockEditor {
       toast('请先在正文中选中文字或放置光标', 'info');
       return;
     }
-    const safe = String(url || '').trim();
-    if (!/^(https?:|mailto:)/i.test(safe)) {
-      toast('链接需以 http://、https:// 或 mailto: 开头', 'error');
+    const v = validateLinkUrl(url);
+    if (!v.ok) {
+      toast(v.error, 'error');
       return;
     }
     const sel = window.getSelection();
     const range = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
     if (range && !range.collapsed) {
-      document.execCommand('createLink', false, safe);
+      document.execCommand('createLink', false, v.url);
     } else {
-      insertHtmlAtCaret(`<a href="${escapeHtml(safe)}">${escapeHtml(safe)}</a>`);
+      insertHtmlAtCaret(`<a href="${escapeAttr(v.url)}">${escapeHtml(v.url)}</a>`);
     }
     this.syncFromDom(el, el.dataset.unit);
     this.afterUserEdit();
+  }
+
+  /* ============================== 行内颜色 / 缩进 / 格式状态 ============================== */
+
+  /** 记录当前可编辑区及其选区（用于弹出颜色面板等会转移焦点的场景） */
+  captureEditableTarget() {
+    const el = this.activeEditable();
+    if (!el) return null;
+    const offs = getOffsets(el);
+    return { el, unit: el.dataset.unit, id: el.dataset.id, offsets: offs ? { ...offs } : null };
+  }
+
+  restoreEditableTarget(target, { select = true } = {}) {
+    if (!target || !target.el || !target.el.isConnected) return null;
+    const el = target.el;
+    el.focus({ preventScroll: true });
+    if (target.offsets) {
+      const r = rangeFromOffsets(el, target.offsets.start, select ? target.offsets.end : target.offsets.start);
+      if (r) {
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+    }
+    return el;
+  }
+
+  applyTextColor(color, target = null) {
+    const c = normalizeColor(color);
+    if (!c) {
+      toast('颜色格式不正确', 'error');
+      return;
+    }
+    const el = target ? this.restoreEditableTarget(target) : this.activeEditable();
+    if (!el) {
+      toast('请先在正文中选中文字或放置光标', 'info', 1800);
+      return;
+    }
+    if (!target) el.focus({ preventScroll: true });
+    document.execCommand('styleWithCSS', false, true);
+    document.execCommand('foreColor', false, c);
+    document.execCommand('styleWithCSS', false, false);
+    this.syncFromDom(el, el.dataset.unit);
+    this.afterUserEdit();
+  }
+
+  clearTextColor(target = null) {
+    const el = target ? this.restoreEditableTarget(target) : this.activeEditable();
+    if (!el) return;
+    const sel = window.getSelection();
+    const range = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+    const spans = [...el.querySelectorAll('span[style*="color"], font[color]')].filter((sp) => !range || range.intersectsNode(sp));
+    if (!spans.length) return;
+    for (const sp of spans) {
+      const parent = sp.parentNode;
+      if (!parent) continue;
+      while (sp.firstChild) parent.insertBefore(sp.firstChild, sp);
+      parent.removeChild(sp);
+      try {
+        parent.normalize();
+      } catch (e) { /* ignore */ }
+    }
+    this.syncFromDom(el, el.dataset.unit);
+    this.afterUserEdit();
+  }
+
+  /**
+   * 增加 / 减少当前段落或列表项的左缩进（0–8 级）。
+   * 缩进保存在块模型的 indent 属性中，以行尾元数据注释随 Markdown 持久化，渲染与导出均保留缩进。
+   */
+  indentSelection(outdent = false) {
+    const el = this.activeEditable();
+    if (!el) {
+      toast('请先在正文中放置光标或选中文本', 'info', 1800);
+      return;
+    }
+    const unit = el.dataset.unit;
+    if (unit !== 'text' && unit !== 'list-item') {
+      toast('当前区域暂不支持缩进', 'info', 1600);
+      return;
+    }
+    const delta = outdent ? -1 : 1;
+    const caret = this.captureCaret();
+    const focus = caret ? this.caretToFocus(caret) : null;
+    if (unit === 'text') {
+      const loc = this.locateBlock(el.dataset.id);
+      if (!loc || loc.block.type !== 'paragraph' || loc.parentQuote) {
+        toast('标题与引用暂不支持缩进', 'info', 1800);
+        return;
+      }
+      const cur = normalizeIndent(loc.block.indent);
+      const next = Math.min(MAX_INDENT, Math.max(0, cur + delta));
+      if (next === cur) return;
+      this.beginStructure();
+      if (next) loc.block.indent = next;
+      else delete loc.block.indent;
+      this.endStructure({ notify: true, focus });
+      return;
+    }
+    const f = this.findListItem(el.dataset.id);
+    if (!f) return;
+    const cur = normalizeIndent(f.item.indent);
+    const next = Math.min(MAX_INDENT, Math.max(0, cur + delta));
+    if (next === cur) return;
+    this.beginStructure();
+    if (next) f.item.indent = next;
+    else delete f.item.indent;
+    this.endStructure({ notify: true, focus });
+  }
+
+  /** 返回当前选区/光标处的格式状态，供工具栏展示激活态 */
+  getFormatState() {
+    const base = {
+      inEditable: false,
+      bold: false,
+      italic: false,
+      underline: false,
+      strike: false,
+      code: false,
+      link: false,
+      color: '',
+      inHeading: false,
+      headingId: null,
+      headingAlign: 'left',
+      headingHighlight: false,
+      headingHighlightColor: DEFAULT_HEADING_HL
+    };
+    const el = this.activeEditable();
+    if (!el) return base;
+    base.inEditable = true;
+    try {
+      base.bold = document.queryCommandState('bold');
+      base.italic = document.queryCommandState('italic');
+      base.underline = document.queryCommandState('underline');
+      base.strike = document.queryCommandState('strikeThrough');
+    } catch (e) { /* ignore */ }
+    const sel = window.getSelection();
+    let node = null;
+    if (sel && sel.rangeCount && el.contains(sel.getRangeAt(0).startContainer)) {
+      node = sel.getRangeAt(0).startContainer;
+    } else {
+      node = el;
+    }
+    const anchor = node.nodeType === 3 ? node.parentElement : node;
+    if (anchor) {
+      const codeEl = anchor.closest('code');
+      base.code = Boolean(codeEl && el.contains(codeEl));
+      const a = anchor.closest('a[href]');
+      base.link = Boolean(a && el.contains(a));
+      const span = anchor.closest('span[style*="color"], font[color]');
+      if (span && el.contains(span)) {
+        base.color =
+          span.tagName === 'FONT'
+            ? normalizeColor(span.getAttribute('color'))
+            : normalizeColor(span.style && span.style.color);
+      }
+    }
+    const loc = this.locateBlock(el.dataset.id);
+    if (loc && loc.block.type === 'heading') {
+      base.inHeading = true;
+      base.headingId = loc.block.id;
+      base.headingAlign = loc.block.align || 'left';
+      base.headingHighlight = loc.block.highlight === true;
+      base.headingHighlightColor = loc.block.highlightColor || DEFAULT_HEADING_HL;
+    }
+    return base;
+  }
+
+  getPlainText() {
+    this.flushActive();
+    return blocksToPlainText(this.blocks);
+  }
+
+  /** 更新标题块的对齐 / 高亮属性并保持光标位置 */
+  setHeadingProps(id, patch) {
+    const loc = this.locateBlock(id);
+    if (!loc || loc.block.type !== 'heading') return false;
+    const caret = this.captureCaret();
+    const focus = caret ? this.caretToFocus(caret) : null;
+    this.beginStructure();
+    Object.assign(loc.block, patch || {});
+    normalizeHeadingProps(loc.block);
+    this.endStructure({ notify: true, focus: focus || { id: loc.block.id, pos: 'end' } });
+    return true;
+  }
+
+  /* ============================== 链接交互 ============================== */
+
+  openExternalLink(raw) {
+    const v = validateLinkUrl(raw);
+    if (!v.ok) {
+      toast(v.error || '链接地址不合法', 'error');
+      return;
+    }
+    Promise.resolve(this.ctx.api.openExternal(v.url)).catch((err) => toast((err && err.message) || '无法打开链接', 'error'));
+  }
+
+  closeLinkPopover() {
+    if (this._linkPopoverCleanup) {
+      try {
+        this._linkPopoverCleanup();
+      } catch (e) { /* ignore */ }
+      this._linkPopoverCleanup = null;
+    }
+    if (this._linkPopover) {
+      const p = this._linkPopover;
+      this._linkPopover = null;
+      p.classList.remove('is-open');
+      setTimeout(() => p.remove(), 130);
+    }
+    this._linkPopoverAnchor = null;
+  }
+
+  openLinkPopover(link, href) {
+    if (!link || !link.isConnected) return;
+    this.closeLinkPopover();
+    const pop = document.createElement('div');
+    pop.className = 'link-popover';
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', '链接操作');
+    pop.innerHTML = `
+      <div class="link-popover-url" title="${escapeAttr(href)}">${icon('link', 13)}<span>${escapeHtml(href)}</span></div>
+      <div class="link-popover-actions">
+        <button type="button" class="link-pop-btn is-primary" data-link-action="open" title="在系统默认浏览器中打开">${icon('external', 13)}<span>打开链接</span></button>
+        <button type="button" class="link-pop-btn" data-link-action="edit" title="编辑链接文本与地址">${icon('pencil', 13)}<span>编辑</span></button>
+        <button type="button" class="link-pop-btn" data-link-action="copy" title="复制链接地址">${icon('copy', 13)}<span>复制</span></button>
+        <button type="button" class="link-pop-btn is-danger" data-link-action="remove" title="移除链接并保留文字">${icon('trash', 13)}<span>移除</span></button>
+      </div>
+      <div class="link-popover-hint">双击或按住 Ctrl / Cmd 点击可直接在浏览器打开</div>`;
+    document.body.appendChild(pop);
+    pop.addEventListener('mousedown', (e) => {
+      if (e.target.closest('button')) e.preventDefault();
+    });
+    pop.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-link-action]');
+      if (!btn) return;
+      const action = btn.dataset.linkAction;
+      if (action === 'open') {
+        this.closeLinkPopover();
+        this.openExternalLink(href);
+      } else if (action === 'edit') {
+        this.closeLinkPopover();
+        this.openLinkDialog({ mode: 'edit', text: link.textContent || '', url: href, linkEl: link });
+      } else if (action === 'copy') {
+        navigator.clipboard
+          .writeText(href)
+          .then(() => toast('已复制链接地址', 'success', 1600))
+          .catch(() => toast('复制失败', 'error'));
+        this.closeLinkPopover();
+      } else if (action === 'remove') {
+        this.closeLinkPopover();
+        this.removeLinkElement(link);
+      }
+    });
+    const rect = link.getBoundingClientRect();
+    const pr = pop.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - pr.width - 10));
+    let top = rect.bottom + 8;
+    if (top + pr.height > window.innerHeight - 8) top = Math.max(8, rect.top - pr.height - 8);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+    requestAnimationFrame(() => pop.classList.add('is-open'));
+    const onScroll = () => this.closeLinkPopover();
+    if (this.scrollEl) this.scrollEl.addEventListener('scroll', onScroll, { passive: true, once: true });
+    this._linkPopEsp = this._linkPopEsp || ((e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeLinkPopover();
+      }
+    });
+    document.addEventListener('keydown', this._linkPopEsp, true);
+    this._linkPopover = pop;
+    this._linkPopoverAnchor = link;
+    this._linkPopoverCleanup = () => {
+      if (this.scrollEl) this.scrollEl.removeEventListener('scroll', onScroll);
+      document.removeEventListener('keydown', this._linkPopEsp, true);
+    };
+  }
+
+  removeLinkElement(linkEl) {
+    if (!linkEl || !linkEl.isConnected) return;
+    const ed = linkEl.closest('[data-unit]');
+    const parent = linkEl.parentNode;
+    if (!parent) return;
+    while (linkEl.firstChild) parent.insertBefore(linkEl.firstChild, linkEl);
+    parent.removeChild(linkEl);
+    try {
+      parent.normalize();
+    } catch (e) { /* ignore */ }
+    if (ed) {
+      this.syncFromDom(ed, ed.dataset.unit);
+      this.afterUserEdit();
+    }
+  }
+
+  /** 插入 / 编辑链接对话框 */
+  openLinkDialog(opts = {}) {
+    const mode = opts.mode === 'edit' ? 'edit' : 'insert';
+    const capture = { el: this.activeEditable(), unit: null, offsets: null, selectedText: '' };
+    if (capture.el) {
+      capture.unit = capture.el.dataset.unit;
+      const o = getOffsets(capture.el);
+      if (o) capture.offsets = o;
+      if (o && !o.collapsed) capture.selectedText = textInOffsets(capture.el, o.start, o.end);
+    }
+    const initText = opts.text !== undefined ? String(opts.text) : capture.selectedText || '';
+    const initUrl = opts.url !== undefined ? String(opts.url) : '';
+    const m = openModal({ title: mode === 'edit' ? '编辑链接' : '插入链接', width: 480, className: 'modal-link' });
+    m.bodyEl.innerHTML = `
+      <label class="field" for="link-text-input">
+        <span class="field-label">显示文本</span>
+        <input class="text-input" id="link-text-input" type="text" maxlength="200" autocomplete="off" spellcheck="false"
+          placeholder="例如：访问示例网站" value="${escapeAttr(initText)}">
+      </label>
+      <label class="field" for="link-url-input">
+        <span class="field-label">目标地址（URL）</span>
+        <input class="text-input" id="link-url-input" type="text" maxlength="2048" autocomplete="off" spellcheck="false"
+          placeholder="https://example.com" value="${escapeAttr(initUrl)}">
+      </label>
+      <div class="field-error" id="link-error" hidden></div>
+      <div class="settings-note" style="margin-top:12px">仅支持以 <code>http://</code>、<code>https://</code> 或 <code>mailto:</code> 开头的链接；保存后可在正文中点击链接，在系统默认浏览器中打开。</div>`;
+    const textInput = m.bodyEl.querySelector('#link-text-input');
+    const urlInput = m.bodyEl.querySelector('#link-url-input');
+    const errEl = m.bodyEl.querySelector('#link-error');
+    const showError = (msg) => {
+      if (msg) {
+        errEl.textContent = msg;
+        errEl.hidden = false;
+        urlInput.classList.add('is-invalid');
+      } else {
+        errEl.hidden = true;
+        urlInput.classList.remove('is-invalid');
+      }
+    };
+    const submit = () => {
+      const textVal = textInput.value.trim();
+      if (!textVal) {
+        showError('请输入链接显示文本');
+        textInput.classList.add('is-invalid');
+        textInput.focus();
+        return;
+      }
+      textInput.classList.remove('is-invalid');
+      const v = validateLinkUrl(urlInput.value);
+      if (!v.ok) {
+        showError(v.error);
+        urlInput.focus();
+        return;
+      }
+      m.close({ action: 'save', text: textVal, url: v.url });
+    };
+    textInput.addEventListener('input', () => textInput.classList.remove('is-invalid'));
+    urlInput.addEventListener('input', () => {
+      const raw = urlInput.value.trim();
+      if (!raw) {
+        showError('');
+        return;
+      }
+      const v = validateLinkUrl(raw);
+      showError(v.ok ? '' : v.error);
+    });
+    textInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        urlInput.focus();
+      }
+    });
+    urlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submit();
+      }
+    });
+    const buttons = [];
+    if (mode === 'edit') {
+      buttons.push({ label: '删除链接', variant: 'ghost', id: 'link-delete', onClick: () => m.close({ action: 'delete' }) });
+    }
+    buttons.push({ label: '取消', variant: 'ghost', onClick: () => m.close(null) });
+    buttons.push({ label: mode === 'edit' ? '保存' : '插入', variant: 'primary', id: 'link-submit', onClick: submit });
+    addButtons(m.footerEl, buttons);
+    if (mode === 'edit') {
+      const del = m.footerEl.querySelector('.js-link-delete');
+      if (del) del.classList.add('is-danger-link');
+    }
+    setTimeout(() => {
+      textInput.focus();
+      textInput.select();
+    }, 40);
+    m.closed.then((res) => {
+      if (!res) return;
+      if (res.action === 'delete') {
+        this.removeLinkElement(opts.linkEl);
+        return;
+      }
+      if (res.action !== 'save') return;
+      if (mode === 'edit') {
+        const a = opts.linkEl;
+        if (a && a.isConnected) {
+          a.setAttribute('href', res.url);
+          a.textContent = res.text;
+          const ed = a.closest('[data-unit]');
+          if (ed) {
+            this.syncFromDom(ed, ed.dataset.unit);
+            this.afterUserEdit();
+          }
+        } else {
+          toast('原链接已不存在，请重新插入', 'info');
+        }
+        return;
+      }
+      this.insertLinkAt({ capture, targetId: opts.targetId, text: res.text, url: res.url });
+    });
+  }
+
+  insertLinkAt({ capture = {}, targetId = null, text = '', url = '' } = {}) {
+    const linkHtml = `<a href="${escapeAttr(url)}">${escapeHtml(text)}</a>`;
+    const el = capture.el;
+    if (el && el.isConnected) {
+      const unit = capture.unit || el.dataset.unit;
+      const total = textLength(el);
+      const offs = capture.offsets || { start: total, end: total, collapsed: true };
+      const start = Math.max(0, Math.min(total, offs.start));
+      const end = Math.max(0, Math.min(total, offs.end));
+      const range = rangeFromOffsets(el, start, end);
+      if (range) {
+        el.focus({ preventScroll: true });
+        const a = document.createElement('a');
+        a.setAttribute('href', url);
+        a.textContent = text;
+        if (!range.collapsed) range.deleteContents();
+        range.insertNode(a);
+        const after = document.createRange();
+        after.setStartAfter(a);
+        after.collapse(true);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(after);
+        this.syncFromDom(el, unit);
+        this.afterUserEdit();
+        return;
+      }
+    }
+    const loc = targetId ? this.locateBlock(targetId) : null;
+    if (loc && !loc.parentQuote && (loc.block.type === 'paragraph' || loc.block.type === 'heading')) {
+      this.beginStructure();
+      loc.block.html = `${loc.block.html || ''}${linkHtml}`;
+      this.endStructure({ notify: true, focus: { id: loc.block.id, pos: 'end' } });
+      return;
+    }
+    const p = { id: newId('b'), type: 'paragraph', html: linkHtml };
+    this.insertBlockNearTarget(p, targetId);
+  }
+
+  /* ============================== 标题设置对话框 ============================== */
+
+  openHeadingDialog(targetId = null) {
+    const loc = targetId ? this.locateBlock(targetId) : null;
+    const existing = loc && loc.block.type === 'heading' ? loc.block : null;
+    const priorCaret = existing ? this.captureCaret() : null;
+    const priorFocus = priorCaret ? this.caretToFocus(priorCaret) : null;
+    const sel = {
+      level: existing ? existing.level : 2,
+      align: existing ? existing.align || 'left' : 'left',
+      highlight: existing ? existing.highlight === true : false,
+      highlightColor: existing ? existing.highlightColor || DEFAULT_HEADING_HL : DEFAULT_HEADING_HL
+    };
+    const alignOpts = [
+      ['left', '居左'],
+      ['center', '居中'],
+      ['right', '居右'],
+      ['justify', '两端']
+    ];
+    const m = openModal({ title: existing ? '标题设置' : '插入标题', width: 500, className: 'modal-heading' });
+    m.bodyEl.innerHTML = `
+      <div class="heading-dialog">
+        <div class="field">
+          <span class="field-label">标题级别</span>
+          <div class="seg hd-level" role="group" aria-label="标题级别">
+            ${[1, 2, 3, 4, 5, 6].map((lv) => `<button type="button" data-level="${lv}" class="${sel.level === lv ? 'is-active' : ''}">H${lv}</button>`).join('')}
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label">对齐方式</span>
+          <div class="seg hd-align" role="group" aria-label="标题对齐方式">
+            ${alignOpts.map(([val, label]) => `<button type="button" data-align="${val}" class="${sel.align === val ? 'is-active' : ''}">${label}</button>`).join('')}
+          </div>
+        </div>
+        <div class="field">
+          <div class="hd-hl-head">
+            <div>
+              <span class="field-label" style="margin:0">标题行高亮</span>
+              <div class="hd-hl-desc">开启后为标题所在行添加背景高亮，默认关闭</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="hd-hl-switch" ${sel.highlight ? 'checked' : ''} aria-label="开启标题行高亮"><span class="switch-track"></span></label>
+          </div>
+          <div class="hd-hl-colors" id="hd-hl-colors">
+            <span class="hd-hl-color-label">高亮颜色</span>
+            <div class="hd-swatches" role="group" aria-label="高亮颜色">
+              ${HEADING_HL_COLORS.map((c) => `<button type="button" class="hd-swatch hd-hl-swatch${sel.highlightColor.toLowerCase() === c ? ' is-active' : ''}" data-hl-color="${c}" style="--swatch:${c}" title="${c}" aria-label="高亮颜色 ${c}"></button>`).join('')}
+              <label class="hd-swatch-custom" title="自定义高亮颜色"><input type="color" id="hd-hl-color" value="${sel.highlightColor}" aria-label="自定义高亮颜色"></label>
+            </div>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label">预览</span>
+          <div class="hd-preview" id="hd-preview"><div class="hd-preview-title" id="hd-preview-title">标题预览</div></div>
+        </div>
+      </div>`;
+    const body = m.bodyEl;
+    const preview = body.querySelector('#hd-preview');
+    const previewTitle = body.querySelector('#hd-preview-title');
+    const hlColors = body.querySelector('#hd-hl-colors');
+    const colorInput = body.querySelector('#hd-hl-color');
+    const sizes = { 1: '1.9em', 2: '1.5em', 3: '1.25em', 4: '1.08em', 5: '1em', 6: '0.92em' };
+    const renderPreview = () => {
+      previewTitle.style.fontSize = sizes[sel.level] || '1.25em';
+      previewTitle.style.textAlign = sel.align === 'justify' ? 'justify' : sel.align;
+      if (sel.highlight) {
+        previewTitle.style.backgroundColor = sel.highlightColor;
+        previewTitle.style.color = contrastText(sel.highlightColor);
+      } else {
+        previewTitle.style.backgroundColor = '';
+        previewTitle.style.color = '';
+      }
+      hlColors.classList.toggle('is-disabled', !sel.highlight);
+      colorInput.disabled = !sel.highlight;
+      body.querySelectorAll('.hd-hl-swatch').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.hlColor.toLowerCase() === sel.highlightColor.toLowerCase());
+        b.disabled = !sel.highlight;
+      });
+    };
+    renderPreview();
+    body.querySelector('.hd-level').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-level]');
+      if (!btn) return;
+      sel.level = parseInt(btn.dataset.level, 10);
+      body.querySelectorAll('.hd-level button').forEach((b) => b.classList.toggle('is-active', b === btn));
+      renderPreview();
+    });
+    body.querySelector('.hd-align').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-align]');
+      if (!btn) return;
+      sel.align = btn.dataset.align;
+      body.querySelectorAll('.hd-align button').forEach((b) => b.classList.toggle('is-active', b === btn));
+      renderPreview();
+    });
+    const hlSwitch = body.querySelector('#hd-hl-switch');
+    hlSwitch.addEventListener('change', () => {
+      sel.highlight = hlSwitch.checked;
+      renderPreview();
+    });
+    body.querySelector('.hd-swatches').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-hl-color]');
+      if (!btn || btn.disabled) return;
+      sel.highlightColor = btn.dataset.hlColor.toLowerCase();
+      colorInput.value = sel.highlightColor;
+      if (!sel.highlight) {
+        sel.highlight = true;
+        hlSwitch.checked = true;
+      }
+      renderPreview();
+    });
+    colorInput.addEventListener('input', () => {
+      sel.highlightColor = normalizeColor(colorInput.value) || sel.highlightColor;
+      if (!sel.highlight) {
+        sel.highlight = true;
+        hlSwitch.checked = true;
+      }
+      renderPreview();
+    });
+    addButtons(m.footerEl, [
+      { label: '取消', variant: 'ghost', onClick: () => m.close(null) },
+      { label: existing ? '保存设置' : '插入标题', variant: 'primary', id: 'heading-apply', onClick: () => m.close({ ...sel }) }
+    ]);
+    setTimeout(() => {
+      const b = m.footerEl.querySelector('.js-heading-apply');
+      if (b) b.focus();
+    }, 40);
+    m.closed.then((res) => {
+      if (!res) return;
+      const cur = targetId ? this.locateBlock(targetId) : null;
+      if (cur && cur.block.type === 'heading') {
+        this.beginStructure();
+        cur.block.level = res.level;
+        cur.block.align = res.align;
+        cur.block.highlight = res.highlight;
+        cur.block.highlightColor = res.highlightColor;
+        normalizeHeadingProps(cur.block);
+        this.endStructure({ notify: true, focus: priorFocus || { id: cur.block.id, pos: 'end' } });
+        return;
+      }
+      if (cur) {
+        this.beginStructure();
+        const old = cur.block;
+        const html = old.type === 'paragraph' || old.type === 'heading' ? old.html || '' : this.flattenBlockTextHtml(old);
+        const nb = {
+          id: old.id,
+          type: 'heading',
+          level: res.level,
+          html,
+          align: res.align,
+          highlight: res.highlight,
+          highlightColor: res.highlightColor
+        };
+        normalizeHeadingProps(nb);
+        cur.arr[cur.index] = nb;
+        this.endStructure({ notify: true, focus: { id: nb.id, pos: 'end' } });
+        return;
+      }
+      this.beginStructure();
+      const hb = {
+        id: newId('b'),
+        type: 'heading',
+        level: res.level,
+        html: '',
+        align: res.align,
+        highlight: res.highlight,
+        highlightColor: res.highlightColor
+      };
+      normalizeHeadingProps(hb);
+      this.blocks.push(hb);
+      this.endStructure({ notify: true, focus: { id: hb.id, pos: 'start' } });
+    });
   }
 
   setBlockType(cmdId) {
@@ -1938,7 +2643,10 @@ export class BlockEditor {
         id: block.id,
         type: 'heading',
         level,
-        html: freshHtml !== null ? freshHtml : block.type === 'paragraph' || block.type === 'heading' ? block.html : this.flattenBlockTextHtml(block)
+        html: freshHtml !== null ? freshHtml : block.type === 'paragraph' || block.type === 'heading' ? block.html : this.flattenBlockTextHtml(block),
+        align: block.type === 'heading' ? block.align || 'left' : 'left',
+        highlight: block.type === 'heading' ? block.highlight === true : false,
+        highlightColor: block.type === 'heading' ? block.highlightColor || DEFAULT_HEADING_HL : DEFAULT_HEADING_HL
       };
     } else if (cmdId === 'quote') {
       if (block.type === 'quote') return;
@@ -2159,6 +2867,14 @@ export class BlockEditor {
   runCommand(cmdId, targetId) {
     const loc = targetId ? this.locateBlock(targetId) : null;
     const block = loc ? loc.block : null;
+    if (cmdId === 'heading') {
+      this.openHeadingDialog(targetId);
+      return;
+    }
+    if (cmdId === 'link') {
+      this.openLinkDialog({ mode: 'insert', targetId });
+      return;
+    }
     if (cmdId === 'image') {
       this.openImagePickerFor(targetId);
       return;

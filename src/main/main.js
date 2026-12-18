@@ -30,6 +30,8 @@ const PRELOAD_PATH = path.join(__dirname, '..', 'preload', 'preload.js');
 
 const SMOKE = process.env.DOCDECK_SMOKE === '1';
 const IS_DEV = process.argv.includes('--dev') || !app.isPackaged;
+const PERF = process.env.DOCDECK_PERF === '1';
+const PROCESS_START = Date.now();
 
 const CSP = [
   "default-src 'self'",
@@ -177,6 +179,26 @@ function registerAppProtocol() {
         return new Response(data, { status: 200, headers });
       }
 
+      if (pathname.startsWith('/bg/')) {
+        const name = pathname.slice('/bg/'.length);
+        if (!/^bg-[a-z0-9-]+\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(name)) return new Response('Forbidden', { status: 403 });
+        const dir = path.join(app.getPath('userData'), 'backgrounds');
+        let data;
+        try {
+          data = await fsp.readFile(path.join(dir, name));
+        } catch (e) {
+          return new Response('Not Found', { status: 404 });
+        }
+        return new Response(data, {
+          status: 200,
+          headers: {
+            'content-type': mimeOf(name),
+            'cache-control': 'private, max-age=31536000, immutable',
+            'x-content-type-options': 'nosniff'
+          }
+        });
+      }
+
       if (pathname.startsWith('/asset/')) {
         const rel = pathname.slice('/asset/'.length);
         if (!workspaceMgr || !workspaceMgr.root) return new Response('Not Found', { status: 404 });
@@ -307,6 +329,7 @@ function createWindow() {
   }
 
   mainWindow.once('ready-to-show', () => {
+    if (PERF) console.log(`[perf] window ready-to-show +${Date.now() - PROCESS_START}ms`);
     // 冒烟测试默认不显示窗口；设置 DOCDECK_SMOKE_SHOW=1 时显示，便于截图核对界面
     if (!SMOKE || process.env.DOCDECK_SMOKE_SHOW === '1') mainWindow.show();
   });
@@ -372,8 +395,11 @@ function createWindow() {
     }
   });
 
-  const smokeQuery = SMOKE ? '?smoke=1' : '';
-  mainWindow.loadURL(`${APP_ORIGIN}/renderer/index.html${smokeQuery}`);
+  const queries = [];
+  if (SMOKE) queries.push('smoke=1');
+  if (PERF) queries.push('perf=1');
+  const pageQuery = queries.length ? `?${queries.join('&')}` : '';
+  mainWindow.loadURL(`${APP_ORIGIN}/renderer/index.html${pageQuery}`);
 
   // 加载看门狗：若页面在限定时间内未能加载完成（沙盒 / GPU 进程不可用等），
   // 自动以兼容模式（软件渲染）重启一次，避免在没有独立显卡的环境中直接崩溃。
@@ -381,6 +407,7 @@ function createWindow() {
   mainWindow.webContents.once('did-finish-load', () => {
     pageLoaded = true;
     clearTimeout(loadWatchdog);
+    if (PERF) console.log(`[perf] did-finish-load +${Date.now() - PROCESS_START}ms`);
   });
   const loadWatchdog = setTimeout(() => {
     if (pageLoaded) return;

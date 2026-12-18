@@ -24,6 +24,17 @@ function fail(e) {
 
 function registerIpc({ config, workspace, userDataDir, getWindow, onWorkspaceOpened, onConfigChanged }) {
   const draftsDir = path.join(userDataDir, 'drafts');
+  const bgDir = path.join(userDataDir, 'backgrounds');
+  const BG_NAME_RE = /^bg-[a-z0-9-]+\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i;
+  const BG_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif']);
+  const MAX_BG_BYTES = 20 * 1024 * 1024;
+
+  async function removeBgFile(name) {
+    if (typeof name !== 'string' || !BG_NAME_RE.test(name)) return;
+    try {
+      await fsp.unlink(path.join(bgDir, name));
+    } catch (e) { /* 文件不存在或被占用时忽略 */ }
+  }
 
   const showOpen = async (opts) => {
     const win = getWindow();
@@ -58,8 +69,8 @@ function registerIpc({ config, workspace, userDataDir, getWindow, onWorkspaceOpe
     return { ...tree };
   }
 
-  async function listDrafts() {
-    const root = workspace.root;
+  async function listDrafts(rootOverride = null) {
+    const root = rootOverride || workspace.root;
     if (!root) return [];
     let entries = [];
     try {
@@ -89,16 +100,20 @@ function registerIpc({ config, workspace, userDataDir, getWindow, onWorkspaceOpe
     const cfg = config.get();
     let ws = null;
     let wsError = null;
+    let drafts = [];
     if (cfg.workspaceRoot) {
       const v = await validateRootDir(cfg.workspaceRoot);
       if (v.ok) {
         workspace.setRoot(v.path);
+        // 目录树与草稿列表并行加载，缩短启动等待
+        const draftsPromise = listDrafts(cfg.workspaceRoot).catch(() => []);
         try {
           ws = await buildWorkspacePayload();
         } catch (e) {
           wsError = e.message;
           ws = { root: cfg.workspaceRoot, name: path.basename(cfg.workspaceRoot), error: e.message, tree: { type: 'root', children: [] } };
         }
+        drafts = await draftsPromise;
       } else {
         ws = { root: cfg.workspaceRoot, name: path.basename(cfg.workspaceRoot), missing: true, error: v.error, tree: { type: 'root', children: [] } };
         wsError = v.error;
@@ -116,7 +131,7 @@ function registerIpc({ config, workspace, userDataDir, getWindow, onWorkspaceOpe
       },
       workspace: ws,
       workspaceError: wsError,
-      drafts: ws ? await listDrafts() : [],
+      drafts,
       paths: {
         documents: app.getPath('documents'),
         pictures: app.getPath('pictures')
@@ -125,12 +140,61 @@ function registerIpc({ config, workspace, userDataDir, getWindow, onWorkspaceOpe
   });
 
   handle('config:update', async (event, patch) => {
-    const next = config.update(patch);
-    if (patch && typeof patch.theme === 'string' && ['system', 'light', 'dark'].includes(patch.theme)) {
-      nativeTheme.themeSource = patch.theme;
+    const safePatch = patch && typeof patch === 'object' ? { ...patch } : patch;
+    // 背景图只能通过 bg:choose / bg:clear 修改，避免渲染层写入任意路径
+    if (safePatch && typeof safePatch === 'object') delete safePatch.backgroundImage;
+    const next = config.update(safePatch);
+    if (safePatch && typeof safePatch.theme === 'string' && ['system', 'light', 'dark'].includes(safePatch.theme)) {
+      nativeTheme.themeSource = safePatch.theme;
     }
-    if (typeof onConfigChanged === 'function') onConfigChanged(next, patch || {});
+    if (typeof onConfigChanged === 'function') onConfigChanged(next, safePatch || {});
     return next;
+  });
+
+  /* ---------------------------- 应用背景图 ---------------------------- */
+
+  handle('bg:choose', async () => {
+    const res = await showOpen({
+      title: '选择背景图片',
+      defaultPath: app.getPath('pictures'),
+      properties: ['openFile'],
+      filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif'] }]
+    });
+    if (res.canceled || !res.filePaths || !res.filePaths[0]) return { canceled: true };
+    const src = res.filePaths[0];
+    const rawExt = path.extname(src).slice(1).toLowerCase();
+    if (!BG_EXT.has(rawExt)) throw appError('INVALID_IMAGE', '仅支持 PNG、JPG、GIF、WebP、BMP、SVG、AVIF 格式的图片');
+    let st;
+    try {
+      st = await fsp.stat(src);
+    } catch (e) {
+      throw appError('READ_FAILED', '无法读取所选图片，请检查文件是否存在');
+    }
+    if (!st.isFile()) throw appError('INVALID_IMAGE', '请选择图片文件');
+    if (st.size <= 0) throw appError('INVALID_IMAGE', '所选图片文件为空');
+    if (st.size > MAX_BG_BYTES) throw appError('TOO_LARGE', `图片过大（${formatBytes(st.size)}），请选择小于 20 MB 的图片`);
+    const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
+    const name = `bg-${randomId(8)}.${ext}`;
+    await fsp.mkdir(bgDir, { recursive: true });
+    try {
+      await fsp.copyFile(src, path.join(bgDir, name));
+    } catch (e) {
+      const wrapped = friendlyFsError(e, '保存背景图片');
+      throw appError(wrapped.code, `${wrapped.message}。请检查磁盘空间与目录权限`);
+    }
+    const prev = config.get().backgroundImage;
+    config.update({ backgroundImage: name });
+    if (prev && prev !== name) await removeBgFile(prev);
+    return { canceled: false, name, size: st.size };
+  });
+
+  handle('bg:clear', async () => {
+    const prev = config.get().backgroundImage;
+    if (prev) {
+      config.update({ backgroundImage: null });
+      await removeBgFile(prev);
+    }
+    return { ok: true, cleared: Boolean(prev) };
   });
 
   /* ---------------------------- 工作区 ---------------------------- */

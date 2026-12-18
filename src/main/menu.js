@@ -79,6 +79,7 @@ function buildAppMenu({ getWindow, getTheme, isDev }) {
       { role: 'copy', label: '复制' },
       { role: 'paste', label: '粘贴' },
       item('全选当前块', 'select-all', 'CmdOrCtrl+A'),
+      item('复制整篇文档', 'copy-all', 'CmdOrCtrl+Shift+C'),
       { type: 'separator' },
       item('搜索文档…', 'search', 'CmdOrCtrl+F'),
       item('重命名当前文档…', 'rename-doc', 'F2')
@@ -110,6 +111,7 @@ function buildAppMenu({ getWindow, getTheme, isDev }) {
       fmt('任务列表', 'fmt-task', 'CmdOrCtrl+Shift+9'),
       fmt('分割线', 'fmt-hr'),
       fmt('图片…', 'fmt-image', 'CmdOrCtrl+Shift+I'),
+      fmt('链接…', 'insert-link', 'CmdOrCtrl+K'),
       fmt('表格', 'fmt-table', 'CmdOrCtrl+Shift+T')
     ]
   });

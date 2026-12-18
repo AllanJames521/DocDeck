@@ -58,6 +58,91 @@ export function getOffsets(el) {
   return { start: Math.min(start, end), end: Math.max(start, end), collapsed: start === end };
 }
 
+/** 定位纯文本偏移量对应的 DOM 位置 */
+export function pointAtOffset(el, target) {
+  let remaining = Math.max(0, target);
+  let result = null;
+  const visit = (node) => {
+    if (result) return;
+    if (node.nodeType === 3) {
+      const len = node.textContent.length;
+      if (remaining <= len) {
+        result = { node, offset: remaining };
+        return;
+      }
+      remaining -= len;
+      return;
+    }
+    if (node.nodeType === 1) {
+      if (node.tagName === 'BR') {
+        if (remaining <= 0) {
+          const parent = node.parentNode;
+          result = { node: parent, offset: Array.prototype.indexOf.call(parent.childNodes, node) };
+          return;
+        }
+        remaining -= 1;
+        return;
+      }
+      if (node.tagName === 'IMG') return;
+      for (const c of node.childNodes) {
+        visit(c);
+        if (result) return;
+      }
+    }
+  };
+  visit(el);
+  if (!result) result = { node: el, offset: el.childNodes.length };
+  return result;
+}
+
+/** 根据纯文本偏移量范围创建 DOM Range */
+export function rangeFromOffsets(el, start, end) {
+  if (!el) return null;
+  const total = textLength(el);
+  const s = Math.max(0, Math.min(total, Math.min(start, end)));
+  const e = Math.max(0, Math.min(total, Math.max(start, end)));
+  const a = pointAtOffset(el, s);
+  const b = pointAtOffset(el, e);
+  const range = document.createRange();
+  try {
+    range.setStart(a.node, a.offset);
+    range.setEnd(b.node, b.offset);
+    return range;
+  } catch (err) {
+    return null;
+  }
+}
+
+/** 读取偏移范围内的纯文本 */
+export function textInOffsets(el, start, end) {
+  const range = rangeFromOffsets(el, start, end);
+  if (!range) return '';
+  return range.toString();
+}
+
+/** 返回 el 内每一行起始位置的字符偏移（<br> 视作换行） */
+export function lineStartOffsets(el) {
+  const offsets = [0];
+  let pos = 0;
+  const visit = (node) => {
+    if (node.nodeType === 3) {
+      pos += node.textContent.length;
+      return;
+    }
+    if (node.nodeType === 1) {
+      if (node.tagName === 'BR') {
+        pos += 1;
+        offsets.push(pos);
+        return;
+      }
+      if (node.tagName === 'IMG') return;
+      for (const c of node.childNodes) visit(c);
+    }
+  };
+  visit(el);
+  return offsets;
+}
+
 /** 将光标放到 el 内指定字符偏移处 */
 export function placeCaretOffset(el, offset = 0, options = {}) {
   if (!el) return;

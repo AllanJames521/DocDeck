@@ -7,11 +7,23 @@ import { escapeHtml as esc, formatBytes, formatDateTime, clamp, debounce } from 
 import { toast, openModal, addButtons, showPrompt, showConfirm, showChoice, openPopupMenu } from './dialogs.js';
 import { Sidebar } from './sidebar.js';
 import { BlockEditor } from './editor/editor.js';
+import { EditorToolbar } from './editor/toolbar.js';
+import { copyWholeDocument } from './editor/clipboard.js';
+import { blocksToPlainText } from './lib/markdown.js';
 import { renderOnboarding, renderEmptyView } from './welcome.js';
 import { openLightbox } from './lightbox.js';
 
 const api = window.docdeck;
 const $ = (sel) => document.querySelector(sel);
+const RENDER_T0 = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+const PERF_ON = (() => {
+  try {
+    return new URLSearchParams(location.search).has('perf');
+  } catch (e) {
+    return false;
+  }
+})();
+const perfNow = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
 
 const state = {
   config: null,
@@ -29,7 +41,14 @@ const state = {
 
 let sidebar = null;
 let editor = null;
+let mdToolbar = null;
 let outlineItems = [];
+let outlineSig = '';
+const BG_NAME_RE = /^bg-[a-z0-9-]+\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i;
+
+function backgroundUrl(name) {
+  return typeof name === 'string' && BG_NAME_RE.test(name) ? `app://docdeck/bg/${encodeURIComponent(name)}` : '';
+}
 
 /* ============================== 基础工具 ============================== */
 
@@ -107,6 +126,27 @@ function applyConfigToDom() {
 
   const app = $('#app');
   if (app) app.classList.toggle('sidebar-collapsed', Boolean(c.sidebarCollapsed));
+
+  // 应用背景图：仅作为独立图层叠加在主题色之下/之上，并叠加主题色遮罩保证可读性
+  const bgUrl = backgroundUrl(c.backgroundImage);
+  const bgLayer = $('#app-bg');
+  const mask = clamp(Number(c.backgroundMask), 0, 90);
+  root.style.setProperty('--bg-mask-alpha', String((Number.isFinite(mask) ? mask : 45) / 100));
+  if (bgUrl) {
+    root.classList.add('has-app-bg');
+    if (app) app.classList.add('has-app-bg');
+    if (bgLayer) {
+      bgLayer.style.backgroundImage = `url("${bgUrl}")`;
+      bgLayer.classList.add('is-on');
+    }
+  } else {
+    root.classList.remove('has-app-bg');
+    if (app) app.classList.remove('has-app-bg');
+    if (bgLayer) {
+      bgLayer.classList.remove('is-on');
+      bgLayer.style.backgroundImage = '';
+    }
+  }
   updateThemeButton();
 }
 
@@ -221,7 +261,7 @@ function updateCounts() {
     readEl.textContent = '';
     return;
   }
-  const stats = countStats(editor.getMarkdown());
+  const stats = countStats(blocksToPlainText(editor.getBlocks()));
   countEl.textContent = `字数 ${stats.words} · 字符 ${stats.chars}`;
   readEl.textContent = stats.words > 0 ? `预计阅读 ${Math.max(1, Math.round(stats.words / 350))} 分钟` : '空文档';
 }
@@ -232,19 +272,32 @@ function renderOutline() {
   const cfg = state.config || {};
   const show = Boolean(cfg.outlineOpen) && Boolean(state.doc);
   outline.classList.toggle('is-hidden', !show);
-  outlineItems = [];
   state.activeHeading = null;
   const toggleBtn = $('#status-outline-toggle');
   if (toggleBtn) toggleBtn.classList.toggle('is-on', Boolean(cfg.outlineOpen));
 
   if (!state.doc) {
-    outline.innerHTML = '';
+    outlineItems = [];
+    if (outlineSig !== '') {
+      outlineSig = '';
+      outline.innerHTML = '';
+    }
     return;
   }
   const items = editor.getOutline();
+  const sig = `${items.length}|${items.map((it) => `${it.id}:${it.level}:${it.text}`).join('\u0001')}`;
+  if (sig === outlineSig) {
+    // 大纲内容未变化：复用已有 DOM，仅同步滚动激活项
+    if (outlineItems.length && outlineItems.every((x) => x.el && x.el.isConnected)) {
+      syncOutlineActive();
+      return;
+    }
+  }
+  outlineSig = sig;
   const head = `<div class="outline-head">${icon('list', 13)}<span>大纲</span></div>`;
   if (!items.length) {
     outline.innerHTML = `${head}<div class="outline-empty">为文档添加标题（H1–H6）后，这里会自动生成大纲，点击即可跳转。</div>`;
+    outlineItems = [];
     return;
   }
   outline.innerHTML = `${head}<div class="outline-list">${items
@@ -1255,6 +1308,8 @@ const DELAY_OPTIONS = [
 function openSettings() {
   const c = state.config;
   const hasWs = Boolean(state.workspace);
+  const bgUrl = backgroundUrl(c.backgroundImage);
+  const bgMask = Number.isFinite(Number(c.backgroundMask)) ? clamp(Math.round(Number(c.backgroundMask)), 0, 90) : 45;
   const m = openModal({ title: '设置', width: 600, className: 'modal-settings' });
   const segBtn = (seg, val, label, ico) =>
     `<button type="button" data-val="${val}" class="${c[seg] === val ? 'is-active' : ''}">${icon(ico, 14)}${label}</button>`;
@@ -1317,6 +1372,34 @@ function openSettings() {
             <span class="settings-range-val" id="set-width-val">${Number(c.editorWidth) || 860} px</span>
           </div>
         </div>
+      </section>
+
+      <section class="settings-section">
+        <div class="settings-section-title">${icon('image', 13)}<span>背景图</span></div>
+        <div class="settings-row">
+          <div class="settings-row-info">
+            <div class="settings-row-label">自定义软件背景图</div>
+            <div class="settings-row-desc">选择本地图片作为软件背景，图片仅保存在本机，不依赖网络；不改变浅色 / 深色主题的配色体系</div>
+          </div>
+          <div class="settings-row-ctrl">
+            <button type="button" class="btn btn-ghost" id="set-bg-choose">${bgUrl ? '更换图片…' : '选择图片…'}</button>
+            <button type="button" class="btn btn-ghost" id="set-bg-remove" ${bgUrl ? '' : 'disabled'}>移除</button>
+          </div>
+        </div>
+        <div class="settings-bg-preview${bgUrl ? ' is-on' : ''}" id="set-bg-preview">
+          ${bgUrl ? `<img src="${esc(bgUrl)}" alt="背景图预览" draggable="false">` : `<span class="settings-bg-empty">${icon('image', 22)}<span>尚未设置背景图</span></span>`}
+        </div>
+        <div class="settings-row">
+          <div class="settings-row-info">
+            <div class="settings-row-label">遮罩强度</div>
+            <div class="settings-row-desc">在背景图上叠加主题色遮罩，数值越大背景越淡、文字越清晰（0% – 90%）</div>
+          </div>
+          <div class="settings-row-ctrl">
+            <input type="range" class="settings-range" id="set-bg-mask" min="0" max="90" step="5" value="${bgMask}" aria-label="背景遮罩强度" ${bgUrl ? '' : 'disabled'}>
+            <span class="settings-range-val" id="set-bg-mask-val">${bgMask}%</span>
+          </div>
+        </div>
+        <div class="settings-note">背景图会以等比铺满（cover）方式显示在独立图层上，适配任意窗口尺寸且不会遮挡编辑区；侧栏与编辑区使用半透明主题底色，保证文字清晰可读。</div>
       </section>
 
       <section class="settings-section">
@@ -1476,6 +1559,70 @@ function openSettings() {
   bindRange('#set-lh', '#set-lh-val', 'editorLineHeight', (v) => v.toFixed(2));
   bindRange('#set-width', '#set-width-val', 'editorWidth', (v) => `${v} px`);
 
+  // 背景图设置
+  const bgPreview = body.querySelector('#set-bg-preview');
+  const bgChooseBtn = body.querySelector('#set-bg-choose');
+  const bgRemoveBtn = body.querySelector('#set-bg-remove');
+  const bgMaskInput = body.querySelector('#set-bg-mask');
+  const bgMaskVal = body.querySelector('#set-bg-mask-val');
+  const refreshBgUI = () => {
+    const url = backgroundUrl(state.config.backgroundImage);
+    if (bgPreview) {
+      bgPreview.classList.toggle('is-on', Boolean(url));
+      bgPreview.innerHTML = url
+        ? `<img src="${esc(url)}" alt="背景图预览" draggable="false">`
+        : `<span class="settings-bg-empty">${icon('image', 22)}<span>尚未设置背景图</span></span>`;
+    }
+    if (bgChooseBtn) bgChooseBtn.textContent = url ? '更换图片…' : '选择图片…';
+    if (bgRemoveBtn) bgRemoveBtn.disabled = !url;
+    if (bgMaskInput) bgMaskInput.disabled = !url;
+  };
+  if (bgChooseBtn) {
+    bgChooseBtn.addEventListener('click', async () => {
+      bgChooseBtn.disabled = true;
+      try {
+        const res = await api.background.choose();
+        if (res && !res.canceled && res.name) {
+          state.config.backgroundImage = res.name;
+          applyConfigToDom();
+          refreshBgUI();
+          toast('已应用背景图', 'success', 1800);
+        }
+      } catch (e) {
+        toast(`设置背景图失败：${(e && e.message) || '未知错误'}`, 'error', 3400);
+      } finally {
+        bgChooseBtn.disabled = false;
+      }
+    });
+  }
+  if (bgRemoveBtn) {
+    bgRemoveBtn.addEventListener('click', async () => {
+      bgRemoveBtn.disabled = true;
+      try {
+        await api.background.clear();
+        state.config.backgroundImage = null;
+        applyConfigToDom();
+        refreshBgUI();
+        toast('已移除背景图', 'info', 1600);
+      } catch (e) {
+        refreshBgUI();
+        toast(`移除背景图失败：${(e && e.message) || '未知错误'}`, 'error', 3000);
+      }
+    });
+  }
+  if (bgMaskInput) {
+    bgMaskInput.addEventListener('input', () => {
+      const val = clamp(Number(bgMaskInput.value) || 0, 0, 90);
+      if (bgMaskVal) bgMaskVal.textContent = `${val}%`;
+      state.config.backgroundMask = val;
+      applyConfigToDom();
+    });
+    bgMaskInput.addEventListener('change', () => {
+      const val = clamp(Number(bgMaskInput.value) || 0, 0, 90);
+      updateConfig({ backgroundMask: val });
+    });
+  }
+
   // 开关与下拉
   const autoSave = body.querySelector('#set-autosave');
   const delaySel = body.querySelector('#set-delay');
@@ -1573,7 +1720,8 @@ const SHORTCUT_GROUPS = [
       ['斜体', 'Ctrl I'],
       ['下划线', 'Ctrl U'],
       ['删除线', 'Ctrl Shift X'],
-      ['行内代码', 'Ctrl E']
+      ['行内代码', 'Ctrl E'],
+      ['插入链接', 'Ctrl K']
     ]
   },
   {
@@ -1582,6 +1730,7 @@ const SHORTCUT_GROUPS = [
       ['撤销', 'Ctrl Z'],
       ['重做', 'Ctrl Y'],
       ['全选当前块', 'Ctrl A'],
+      ['复制整篇文档', 'Ctrl Shift C'],
       ['切换侧边栏', 'Ctrl \\'],
       ['切换大纲', 'Ctrl Shift \\'],
       ['退出代码块', 'Ctrl Enter'],
@@ -1665,7 +1814,9 @@ const DOC_REQUIRED = new Set([
   'fmt-task',
   'fmt-hr',
   'fmt-image',
-  'fmt-table'
+  'fmt-table',
+  'insert-link',
+  'copy-all'
 ]);
 
 const MENU_HANDLERS = {
@@ -1693,6 +1844,8 @@ const MENU_HANDLERS = {
     if (state.doc) scheduleOutlineRefresh();
   },
   'select-all': () => editor.selectAll(),
+  'copy-all': () => copyAllDocument(),
+  'insert-link': () => editor.openLinkDialog({ mode: 'insert' }),
   search: () => {
     if (state.workspace) sidebar.focusSearch();
     else toast('请先选择存储文件夹', 'info', 1800);
@@ -1900,6 +2053,37 @@ function initEditor() {
     },
     onChange: handleEditorChange
   });
+  const tbHost = $('#md-toolbar');
+  if (tbHost) mdToolbar = new EditorToolbar({ host: tbHost, editor });
+}
+
+async function copyAllDocument() {
+  if (!state.doc) {
+    toast('请先打开或新建一篇文档', 'info', 1800);
+    return;
+  }
+  try {
+    const res = await copyWholeDocument(editor);
+    toast(`已复制整篇文档（${res.blocks} 个内容块，约 ${res.chars} 字符）`, 'success', 2200);
+  } catch (e) {
+    toast((e && e.message) || '复制失败，请重试', 'error', 3000);
+  }
+}
+
+function loadHighlightLib() {
+  if (globalThis.hljs) return;
+  const s = document.createElement('script');
+  s.src = 'vendor/highlight.min.js';
+  s.async = true;
+  s.onload = () => {
+    try {
+      if (editor && typeof editor.refreshCodeHighlights === 'function') editor.refreshCodeHighlights();
+    } catch (e) {
+      console.error('[docdeck] 代码高亮刷新失败：', e);
+    }
+  };
+  s.onerror = () => console.warn('[docdeck] 代码高亮库加载失败，代码块将以纯文本显示');
+  document.head.appendChild(s);
 }
 
 function bindStaticUI() {
@@ -2076,6 +2260,7 @@ async function init() {
   bindStaticUI();
 
   let boot;
+  const bootT0 = perfNow();
   try {
     boot = await api.app.bootstrap();
   } catch (e) {
@@ -2083,6 +2268,7 @@ async function init() {
     window.__docdeckBootError = String((e && e.stack) || e);
     return;
   }
+  const bootstrapMs = Math.round(perfNow() - bootT0);
 
   state.meta = {
     version: boot.version || '1.0.0',
@@ -2133,6 +2319,11 @@ async function init() {
       get sidebar() {
         return sidebar;
       },
+      get toolbar() {
+        return mdToolbar;
+      },
+      copyAllDocument,
+      backgroundUrl,
       updateConfig,
       applyConfigToDom,
       openWorkspaceAt,
@@ -2157,6 +2348,11 @@ async function init() {
   }
 
   window.__docdeckReady = true;
+  if (PERF_ON) {
+    console.log(`[perf] renderer interactive +${Math.round(perfNow() - RENDER_T0)}ms (bootstrap ${bootstrapMs}ms)`);
+  }
+  // 启动完成后再异步加载语法高亮库，避免阻塞首屏
+  setTimeout(loadHighlightLib, 60);
 }
 
 init().catch((e) => {

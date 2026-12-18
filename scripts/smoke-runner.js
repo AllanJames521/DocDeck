@@ -300,6 +300,71 @@ module.exports = function runSmoke({ app, getWindow }) {
     await waitFor("document.querySelector('#outline .outline-item').classList.contains('is-active')", 2000, '大纲点击高亮');
     log('PASS 标题块 H2 与大纲联动');
 
+    /* ---------- 6b. Markdown 工具栏与标题对齐 / 行高亮 ---------- */
+    const tbInfo = await js(`
+      const host = document.querySelector('#md-toolbar');
+      const el = document.querySelector('.blk-heading[data-level="2"] .blk-editable');
+      el.focus();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      return {
+        visible: !!host && host.offsetHeight > 0,
+        btns: host ? host.querySelectorAll('.md-tb-btn').length : 0,
+        copy: !!host && !!host.querySelector('[data-action="copy-all"]')
+      };
+    `);
+    assert(tbInfo.visible && tbInfo.btns >= 10, `工具栏应渲染完整按钮：${JSON.stringify(tbInfo)}`);
+    assert(tbInfo.copy, '工具栏应包含复制全文按钮');
+    await waitFor(
+      "(() => { const h = document.querySelector('#md-toolbar'); return !h.querySelector('.md-tb-heading').hidden && !h.querySelector('[data-cmd=\"bold\"]').disabled; })()",
+      3000,
+      '工具栏标题上下文与格式按钮激活'
+    );
+
+    await fire("document.querySelector('#md-toolbar [data-heading-align=\"center\"]').click();");
+    await waitFor("document.querySelector('.blk-heading[data-level=\"2\"]').dataset.align === 'center'", 3000, '标题居中');
+    await waitFor("window.__docdeckTest.editor.getMarkdown().indexOf('docdeck:align=center') >= 0", 3000, '标题对齐写入 Markdown');
+    await fire("document.querySelector('#md-toolbar [data-action=\"heading-hl\"]').click();");
+    await waitFor("document.querySelector('.blk-heading[data-level=\"2\"]').classList.contains('is-hl')", 3000, '标题行高亮');
+    await fire("document.querySelector('#md-toolbar [data-action=\"heading-hl-color\"]').click();");
+    await waitFor("!!document.querySelector('.md-color-pop.is-open')", 3000, '标题高亮颜色弹层');
+    await fire("document.querySelector('.md-color-pop [data-color=\"#dbeafe\"]').click();");
+    await waitFor("window.__docdeckTest.editor.getMarkdown().indexOf('hlc=#dbeafe') >= 0", 3000, '标题高亮颜色更新');
+    await waitFor(
+      "document.querySelector('.blk-heading[data-level=\"2\"]').style.getPropertyValue('--heading-hl') === '#dbeafe'",
+      3000,
+      '标题高亮颜色应用'
+    );
+
+    await js(`
+      const el = document.querySelector('.blk-heading[data-level="2"]');
+      window.__docdeckTest.editor.runCommand('heading', el.dataset.id);
+      return true;
+    `);
+    await waitFor(
+      "!!window.__smokeModal('标题设置') && !!window.__smokeModal('标题设置').querySelector('.heading-dialog')",
+      4000,
+      '标题设置对话框'
+    );
+    const hdInfo = await js(`
+      const m = window.__smokeModal('标题设置');
+      return {
+        levels: m.querySelectorAll('.hd-level button').length,
+        aligns: m.querySelectorAll('.hd-align button').length,
+        hl: m.querySelector('#hd-hl-switch').checked,
+        color: m.querySelector('#hd-hl-color').value
+      };
+    `);
+    assert(hdInfo.levels === 6 && hdInfo.aligns === 4, `标题对话框应包含 6 个级别与 4 种对齐：${JSON.stringify(hdInfo)}`);
+    assert(hdInfo.hl && hdInfo.color === '#dbeafe', `标题对话框应回显当前高亮设置：${JSON.stringify(hdInfo)}`);
+    await fire("window.__smokeModal('标题设置').querySelector('.js-heading-apply').click();");
+    await waitFor("!window.__smokeModal('标题设置')", 3000, '关闭标题设置对话框');
+    log('PASS Markdown 工具栏与标题对齐 / 行高亮（含标题设置对话框）');
+
     // 块菜单（斜杠菜单）视觉与结构检查
     await js(`
       const ed = window.__docdeckTest.editor;
@@ -476,12 +541,200 @@ module.exports = function runSmoke({ app, getWindow }) {
     await waitFor("!document.querySelector('#lightbox-root .lightbox')", 3000, '关闭大图预览');
     log('PASS 图片：导入到 assets、插入、宽度/对齐调整、大图预览');
 
+    /* ---------- 10b. 工具栏：文字颜色、缩进、链接与复制全文 ---------- */
+    const pId = await js(`
+      const ed = window.__docdeckTest.editor;
+      ed.beginStructure();
+      const p = ed.makeParagraph('颜色与缩进测试段落');
+      ed.blocks.push(p);
+      ed.endStructure({ notify: true });
+      return p.id;
+    `);
+    await waitFor(`!!document.querySelector('.blk[data-id="${pId}"] .blk-editable')`, 3000, '测试段落渲染');
+
+    // 选中“颜色”并应用文字颜色
+    await js(`
+      const el = document.querySelector('.blk[data-id="${pId}"] .blk-editable');
+      el.focus();
+      const t = el.firstChild;
+      const r = document.createRange();
+      r.setStart(t, 0);
+      r.setEnd(t, 2);
+      const s = window.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+      document.dispatchEvent(new Event('selectionchange'));
+      return true;
+    `);
+    await fire("document.querySelector('#md-toolbar [data-action=\"text-color\"]').click();");
+    await waitFor("!!document.querySelector('.md-color-pop.is-open')", 3000, '文字颜色弹层');
+    await fire("document.querySelector('.md-color-pop [data-color=\"#e5484d\"]').click();");
+    await waitFor(
+      `window.__docdeckTest.editor.getMarkdown().indexOf('<span style="color:#e5484d">颜色</span>') >= 0`,
+      3000,
+      '文字颜色写入 Markdown'
+    );
+
+    // 缩进 / 反缩进
+    await js(`
+      const el = document.querySelector('.blk[data-id="${pId}"] .blk-editable');
+      el.focus();
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      r.collapse(false);
+      const s = window.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+      window.__docdeckTest.toolbar.refresh();
+      return true;
+    `);
+    await fire("document.querySelector('#md-toolbar [data-cmd=\"indent\"]').click();");
+    await waitFor(
+      `window.__docdeckTest.editor.getMarkdown().indexOf('<!-- docdeck:indent=1 -->') >= 0 && document.querySelector('.blk[data-id="${pId}"]').dataset.indent === '1'`,
+      3000,
+      '增加缩进'
+    );
+    await fire("document.querySelector('#md-toolbar [data-cmd=\"outdent\"]').click();");
+    await waitFor(
+      `window.__docdeckTest.editor.getMarkdown().indexOf('docdeck:indent') === -1 && !document.querySelector('.blk[data-id="${pId}"]').dataset.indent`,
+      3000,
+      '减少缩进'
+    );
+    await fire("document.querySelector('#md-toolbar [data-cmd=\"indent\"]').click();");
+    await waitFor(
+      `window.__docdeckTest.editor.getMarkdown().indexOf('<!-- docdeck:indent=1 -->') >= 0 && document.querySelector('.blk[data-id="${pId}"]').style.marginLeft === '2em'`,
+      3000,
+      '恢复缩进并保留'
+    );
+
+    // 插入链接：非法 URL 校验 → 合法插入
+    await fire("document.querySelector('#md-toolbar [data-cmd=\"link\"]').click();");
+    await waitFor("!!window.__smokeModal('插入链接')", 4000, '插入链接对话框');
+    await js(`
+      const m = window.__smokeModal('插入链接');
+      const t = m.querySelector('#link-text-input');
+      t.value = '示例链接';
+      t.dispatchEvent(new Event('input', { bubbles: true }));
+      const u = m.querySelector('#link-url-input');
+      u.value = 'javascript:alert(1)';
+      u.dispatchEvent(new Event('input', { bubbles: true }));
+      m.querySelector('.js-link-submit').click();
+      return true;
+    `);
+    await waitFor(
+      "(() => { const e = document.querySelector('#link-error'); return !!e && !e.hidden && e.textContent.length > 0; })() && !!window.__smokeModal('插入链接')",
+      3000,
+      '非法 URL 提示且不插入'
+    );
+    const linkErrText = await js("return document.querySelector('#link-error').textContent;");
+    assert(linkErrText.indexOf('仅支持') >= 0, `非法链接应提示原因：${linkErrText}`);
+    await js(`
+      const m = window.__smokeModal('插入链接');
+      const u = m.querySelector('#link-url-input');
+      u.value = 'https://example.com/smoke';
+      u.dispatchEvent(new Event('input', { bubbles: true }));
+      m.querySelector('.js-link-submit').click();
+      return true;
+    `);
+    await waitFor("!window.__smokeModal('插入链接')", 3000, '关闭插入链接对话框');
+    await waitFor(
+      "window.__docdeckTest.editor.getMarkdown().indexOf('示例链接') >= 0 && window.__docdeckTest.editor.getMarkdown().indexOf('https://example.com/smoke') >= 0",
+      3000,
+      '链接插入到 Markdown'
+    );
+
+    // 点击链接弹出操作面板 → 编辑 → 移除
+    await fire(`document.querySelector('.blk[data-id="${pId}"] a[href="https://example.com/smoke"]').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));`);
+    await waitFor("!!document.querySelector('.link-popover.is-open')", 3000, '链接操作面板');
+    await waitFor(
+      "document.querySelectorAll('.link-popover [data-link-action]').length === 4",
+      2000,
+      '链接面板包含打开/编辑/复制/移除'
+    );
+    await fire("document.querySelector('.link-popover [data-link-action=\"edit\"]').click();");
+    await waitFor("!!window.__smokeModal('编辑链接')", 4000, '编辑链接对话框');
+    await js(`
+      const m = window.__smokeModal('编辑链接');
+      const t = m.querySelector('#link-text-input');
+      t.value = '示例链接已改';
+      t.dispatchEvent(new Event('input', { bubbles: true }));
+      const u = m.querySelector('#link-url-input');
+      u.value = 'https://example.org/docs';
+      u.dispatchEvent(new Event('input', { bubbles: true }));
+      m.querySelector('.js-link-submit').click();
+      return true;
+    `);
+    await waitFor("!window.__smokeModal('编辑链接')", 3000, '保存链接编辑');
+    await waitFor(
+      `!!document.querySelector('.blk[data-id="${pId}"] a[href="https://example.org/docs"]')`,
+      3000,
+      '编辑后的链接生效'
+    );
+    await fire(`document.querySelector('.blk[data-id="${pId}"] a[href="https://example.org/docs"]').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));`);
+    await waitFor("!!document.querySelector('.link-popover.is-open')", 3000, '再次打开链接面板');
+    await fire("document.querySelector('.link-popover [data-link-action=\"remove\"]').click();");
+    await waitFor(
+      `!document.querySelector('.blk[data-id="${pId}"] a[href="https://example.org/docs"]') && document.querySelector('.blk[data-id="${pId}"] .blk-editable').textContent.indexOf('示例链接已改') >= 0`,
+      3000,
+      '移除链接保留文字'
+    );
+    assert(
+      !(await js("return window.__docdeckTest.editor.getMarkdown().indexOf('example.org') >= 0;")),
+      '移除链接后 Markdown 不应保留旧链接地址'
+    );
+
+    // 重新插入一个有效链接并保留到文档中
+    await js(`
+      const el = document.querySelector('.blk[data-id="${pId}"] .blk-editable');
+      el.focus();
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      r.collapse(false);
+      const s = window.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+      window.__docdeckTest.toolbar.refresh();
+      return true;
+    `);
+    await fire("document.querySelector('#md-toolbar [data-cmd=\"link\"]').click();");
+    await waitFor("!!window.__smokeModal('插入链接')", 4000, '再次插入链接');
+    await js(`
+      const m = window.__smokeModal('插入链接');
+      const t = m.querySelector('#link-text-input');
+      t.value = '文档链接';
+      t.dispatchEvent(new Event('input', { bubbles: true }));
+      const u = m.querySelector('#link-url-input');
+      u.value = 'https://example.com/';
+      u.dispatchEvent(new Event('input', { bubbles: true }));
+      m.querySelector('.js-link-submit').click();
+      return true;
+    `);
+    await waitFor("!window.__smokeModal('插入链接')", 3000, '保存最终链接');
+    await waitFor(
+      "window.__docdeckTest.editor.getMarkdown().indexOf('[文档链接](https://example.com/)') >= 0",
+      3000,
+      '最终链接写入 Markdown'
+    );
+
+    // 一键复制整篇文档
+    await js("await window.__docdeckTest.copyAllDocument(); return true;");
+    await waitFor(
+      "[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.indexOf('已复制整篇文档') >= 0)",
+      4000,
+      '复制全文成功提示'
+    );
+    log('PASS 工具栏：文字颜色、缩进/反缩进、链接插入校验/编辑/移除、一键复制全文');
+
     /* ---------- 12. 保存并校验 Markdown ---------- */
     await fire("document.querySelector('#btn-save').click();");
     await waitFor("window.__docdeckTest.state.doc && window.__docdeckTest.state.doc.dirty === false", 6000, '保存全部块');
     disk = fs.readFileSync(path.join(wsRoot, '测试分组', '冒烟测试.md'), 'utf8');
     const expects = [
       ['标题', '## 二级标题'],
+      ['标题对齐与高亮', '## 二级标题 <!-- docdeck:align=center;hl=1;hlc=#dbeafe -->'],
+      ['文字颜色', '<span style="color:#e5484d">颜色</span>'],
+      ['段落缩进', '与缩进测试段落示例链接已改[文档链接](https://example.com/) <!-- docdeck:indent=1 -->'],
+      ['链接', '[文档链接](https://example.com/)'],
       ['代码块', '```javascript'],
       ['代码内容', 'function hello(name) {'],
       ['任务列表', '- [x] 待办事项一'],
@@ -518,7 +771,12 @@ module.exports = function runSmoke({ app, getWindow }) {
     assert(htmlContent.indexOf('待办事项一') >= 0, 'HTML 应包含正文内容');
     assert(htmlContent.indexOf('data:image/png;base64,') >= 0, 'HTML 导出应将图片内嵌为 data URI');
     assert(htmlContent.indexOf('hljs-keyword') >= 0, 'HTML 导出应包含代码高亮');
-    log('PASS 导出 HTML：自包含样式、代码高亮与内嵌图片');
+    assert(htmlContent.indexOf('dd-heading dd-align-center dd-heading-hl') >= 0, 'HTML 导出应保留标题对齐与行高亮');
+    assert(htmlContent.indexOf('background-color:#dbeafe') >= 0, 'HTML 导出应保留标题高亮颜色');
+    assert(htmlContent.indexOf('<span style="color:#e5484d">颜色</span>') >= 0, 'HTML 导出应保留文字颜色');
+    assert(htmlContent.indexOf('<p style="margin-left:2em">') >= 0, 'HTML 导出应保留段落缩进');
+    assert(/<a href="https:\/\/example\.com\/"[^>]*target="_blank"/.test(htmlContent), 'HTML 导出应保留可点击链接');
+    log('PASS 导出 HTML：自包含样式、代码高亮、标题/颜色/链接与内嵌图片');
 
     const pdfOut = path.join(outRoot, 'pdf', '冒烟测试.pdf');
     res = await js(`return await window.__docdeckTest.exportDoc('pdf', null, { targetPath: ${JSON.stringify(pdfOut)} });`);
@@ -601,6 +859,41 @@ module.exports = function runSmoke({ app, getWindow }) {
     await waitFor("document.documentElement.dataset.theme === 'light'", 2500, '浅色主题');
     log('PASS 主题切换（浅色 / 深色）');
 
+    /* ---------- 17b. 自定义背景图层与本地协议 ---------- */
+    const bgSmokeFile = path.join(app.getPath('userData'), 'backgrounds', 'bg-smoke.png');
+    fs.mkdirSync(path.dirname(bgSmokeFile), { recursive: true });
+    fs.writeFileSync(
+      bgSmokeFile,
+      Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+    );
+    const bgLayer = await js(`
+      const r = await fetch('app://docdeck/bg/bg-smoke.png');
+      const bad = await fetch('app://docdeck/bg/..%2Fconfig.json');
+      window.__docdeckTest.state.config.backgroundImage = 'bg-smoke.png';
+      window.__docdeckTest.state.config.backgroundMask = 55;
+      window.__docdeckTest.applyConfigToDom();
+      return {
+        ok: r.ok,
+        status: r.status,
+        ct: r.headers.get('content-type'),
+        badStatus: bad.status,
+        on: document.querySelector('#app-bg').classList.contains('is-on'),
+        appClass: document.querySelector('#app').classList.contains('has-app-bg'),
+        cssBg: getComputedStyle(document.querySelector('#app-bg')).backgroundImage,
+        alpha: getComputedStyle(document.documentElement).getPropertyValue('--bg-mask-alpha').trim()
+      };
+    `);
+    assert(
+      bgLayer.ok && bgLayer.status === 200 && bgLayer.ct === 'image/png',
+      `背景图应通过 app://docdeck/bg/ 本地协议读取：${JSON.stringify(bgLayer)}`
+    );
+    assert(bgLayer.badStatus === 403 || bgLayer.badStatus === 404, `非法背景图路径应被拒绝：${bgLayer.badStatus}`);
+    assert(
+      bgLayer.on && bgLayer.appClass && bgLayer.cssBg.indexOf('bg-smoke.png') >= 0 && bgLayer.alpha === '0.55',
+      `背景图层应显示并叠加指定强度遮罩：${JSON.stringify(bgLayer)}`
+    );
+    log('PASS 自定义背景图层：本地协议读取、遮罩叠层与非法路径拒绝');
+
     /* ---------- 18. 设置对话框 ---------- */
     await fire("document.querySelector('#btn-settings').click();");
     await waitFor("!!window.__smokeModal('设置') && !!window.__smokeModal('设置').querySelector('.settings')", 4000, '设置对话框');
@@ -630,6 +923,67 @@ module.exports = function runSmoke({ app, getWindow }) {
       return true;
     `);
     await waitFor('window.__docdeckTest.state.config.editorFontSize === 16', 2500, '字号恢复');
+
+    // 背景图设置项与遮罩参数
+    const bgUi = await js(`
+      const m = window.__smokeModal('设置');
+      const bgUrls = {
+        good: window.__docdeckTest.backgroundUrl('bg-test1234.png'),
+        bad: window.__docdeckTest.backgroundUrl('../../evil.png')
+      };
+      return {
+        choose: !!m.querySelector('#set-bg-choose'),
+        remove: !!m.querySelector('#set-bg-remove'),
+        preview: !!m.querySelector('#set-bg-preview'),
+        mask: !!m.querySelector('#set-bg-mask'),
+        previewImg: !!m.querySelector('#set-bg-preview img'),
+        chooseLabel: m.querySelector('#set-bg-choose').textContent,
+        removeDisabled: m.querySelector('#set-bg-remove').disabled,
+        maskDisabled: m.querySelector('#set-bg-mask').disabled,
+        bgUrls
+      };
+    `);
+    assert(
+      bgUi.choose && bgUi.remove && bgUi.preview && bgUi.mask,
+      `设置中应提供背景图选择/预览/移除与遮罩滑块：${JSON.stringify(bgUi)}`
+    );
+    assert(
+      bgUi.previewImg && bgUi.chooseLabel.indexOf('更换') >= 0 && !bgUi.removeDisabled && !bgUi.maskDisabled,
+      `已设置背景图时应显示预览并允许更换/移除/调节遮罩：${JSON.stringify(bgUi)}`
+    );
+    assert(
+      bgUi.bgUrls.good === 'app://docdeck/bg/bg-test1234.png' && bgUi.bgUrls.bad === '',
+      `背景图地址应限制在应用背景目录：${JSON.stringify(bgUi.bgUrls)}`
+    );
+    await fire("document.querySelector('#set-bg-remove').click();");
+    await waitFor(
+      "!document.querySelector('#app-bg').classList.contains('is-on') && !document.querySelector('#app').classList.contains('has-app-bg') && window.__docdeckTest.state.config.backgroundImage === null",
+      3000,
+      '移除背景图'
+    );
+    const bgRemoved = await js(`
+      const m = window.__smokeModal('设置');
+      return {
+        previewImg: !!m.querySelector('#set-bg-preview img'),
+        maskDisabled: m.querySelector('#set-bg-mask').disabled,
+        removeDisabled: m.querySelector('#set-bg-remove').disabled,
+        chooseLabel: m.querySelector('#set-bg-choose').textContent
+      };
+    `);
+    assert(
+      !bgRemoved.previewImg && bgRemoved.maskDisabled && bgRemoved.removeDisabled && bgRemoved.chooseLabel.indexOf('选择') >= 0,
+      `移除背景图后应恢复空预览并禁用遮罩/移除：${JSON.stringify(bgRemoved)}`
+    );
+    fs.rmSync(bgSmokeFile, { force: true });
+    await js("await window.__docdeckTest.updateConfig({ backgroundMask: 60 }); return true;");
+    await waitFor(
+      "getComputedStyle(document.documentElement).getPropertyValue('--bg-mask-alpha').trim() === '0.6'",
+      2500,
+      '背景遮罩强度实时生效'
+    );
+    await js("await window.__docdeckTest.updateConfig({ backgroundMask: 45 }); return true;");
+    const bgClear = await js("return await window.docdeck.background.clear();");
+    assert(bgClear && bgClear.ok === true, '无背景图时清除背景应安全返回');
     await shot('06-settings-light');
     await fire("document.querySelector('.js-settings-done').click();");
     await waitFor("!window.__smokeModal('设置')", 3000, '关闭设置对话框');

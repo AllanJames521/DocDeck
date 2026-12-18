@@ -111,6 +111,174 @@ export function langLabel(lang) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 扩展能力：文字颜色 / 标题元数据 / 链接校验                            */
+/* ------------------------------------------------------------------ */
+
+/** 标题行高亮默认颜色 */
+export const DEFAULT_HEADING_HL = '#fff3b0';
+
+/** 允许的标题对齐方式 */
+export const HEADING_ALIGNS = ['left', 'center', 'right', 'justify'];
+
+/** 标题元数据注释（写入 Markdown 时作为不可见 HTML 注释，往返不丢失） */
+const HEADING_META_RE = /^<!--\s*docdeck:([^>]*?)-->\s*$/;
+
+/** 颜色值归一化为 #rrggbb；非法值返回空字符串 */
+export function normalizeColor(value) {
+  const s = String(value == null ? '' : value).trim().toLowerCase();
+  if (!s) return '';
+  if (/^#[0-9a-f]{6}$/.test(s)) return s;
+  if (/^#[0-9a-f]{3}$/.test(s)) {
+    return `#${s
+      .slice(1)
+      .split('')
+      .map((c) => c + c)
+      .join('')}`;
+  }
+  const m = /^rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})(?:\s*[,/]\s*[\d.]+%?)?\s*\)$/.exec(s);
+  if (m) {
+    const rgb = [m[1], m[2], m[3]].map((n) => Math.max(0, Math.min(255, parseInt(n, 10))));
+    return `#${rgb.map((n) => n.toString(16).padStart(2, '0')).join('')}`;
+  }
+  return '';
+}
+
+/** 从 style 属性中提取 color 值 */
+export function styleColor(style) {
+  const m = /(?:^|;)\s*color\s*:\s*([^;]+)/i.exec(String(style || ''));
+  return m ? normalizeColor(m[1]) : '';
+}
+
+/** 根据背景色亮度返回对比度更高的前景文字颜色 */
+export function contrastText(bg) {
+  const c = normalizeColor(bg);
+  if (!c) return '';
+  const lin = [1, 3, 5].map((i) => {
+    const v = parseInt(c.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  const L = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  return L > 0.42 ? '#1c2230' : '#ffffff';
+}
+
+/** 解析标题元数据注释内容（不含 <!-- docdeck: --> 包裹） */
+export function parseHeadingMeta(raw) {
+  const meta = { align: 'left', highlight: false, highlightColor: DEFAULT_HEADING_HL };
+  const body = String(raw || '')
+    .replace(/^<!--\s*docdeck:/, '')
+    .replace(/-->\s*$/, '')
+    .trim();
+  for (const part of body.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim().toLowerCase();
+    const val = part.slice(eq + 1).trim();
+    if (key === 'align' && HEADING_ALIGNS.includes(val.toLowerCase())) meta.align = val.toLowerCase();
+    else if (key === 'hl') meta.highlight = val === '1' || val.toLowerCase() === 'true';
+    else if (key === 'hlc') {
+      const c = normalizeColor(val);
+      if (c) meta.highlightColor = c;
+    }
+  }
+  return meta;
+}
+
+/** 判断一段 HTML 注释文本是否为 DocDeck 标题元数据 */
+export function isHeadingMetaComment(text) {
+  return HEADING_META_RE.test(String(text || '').trim());
+}
+
+export function defaultHeadingMeta() {
+  return { align: 'left', highlight: false, highlightColor: DEFAULT_HEADING_HL };
+}
+
+/** 生成标题元数据注释（默认样式返回空字符串） */
+export function buildHeadingMetaComment({ align = 'left', highlight = false, highlightColor = DEFAULT_HEADING_HL } = {}) {
+  const a = HEADING_ALIGNS.includes(align) ? align : 'left';
+  const hl = highlight === true;
+  if (a === 'left' && !hl) return '';
+  const parts = [`align=${a}`];
+  if (hl) {
+    parts.push('hl=1');
+    parts.push(`hlc=${normalizeColor(highlightColor) || DEFAULT_HEADING_HL}`);
+  }
+  return `<!-- docdeck:${parts.join(';')} -->`;
+}
+
+/** 归一化标题块属性（默认：居左、不高亮） */
+export function normalizeHeadingProps(block) {
+  if (!block) return block;
+  block.align = HEADING_ALIGNS.includes(block.align) ? block.align : 'left';
+  block.highlight = block.highlight === true;
+  block.highlightColor = normalizeColor(block.highlightColor) || DEFAULT_HEADING_HL;
+  return block;
+}
+
+/** 段落 / 列表项缩进最大层级 */
+export const MAX_INDENT = 8;
+
+/** 归一化缩进层级（整数 0–8） */
+export function normalizeIndent(value) {
+  const n = parseInt(value, 10);
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(MAX_INDENT, Math.max(0, n));
+}
+
+/** 缩进元数据注释（写在段落 / 列表项行尾，Markdown 往返不丢失） */
+const INDENT_META_RE = /^<!--\s*docdeck:indent=(\d+)\s*-->$/;
+
+export function isIndentMetaComment(text) {
+  return INDENT_META_RE.test(String(text || '').trim());
+}
+
+export function parseIndentMetaComment(text) {
+  const m = INDENT_META_RE.exec(String(text || '').trim());
+  return m ? normalizeIndent(m[1]) : 0;
+}
+
+export function buildIndentMetaComment(indent) {
+  const n = normalizeIndent(indent);
+  return n ? `<!-- docdeck:indent=${n} -->` : '';
+}
+
+/** 从 inline token 的子节点中提取缩进注释，返回剔除注释后的 token 与缩进值 */
+function extractIndentFromInline(inline) {
+  if (!inline || !Array.isArray(inline.children) || !inline.children.length) return { inline, indent: 0 };
+  const idx = inline.children.findIndex((c) => c.type === 'html_inline' && isIndentMetaComment(c.content));
+  if (idx < 0) return { inline, indent: 0 };
+  const indent = parseIndentMetaComment(inline.children[idx].content);
+  return { inline: { ...inline, children: inline.children.filter((_, k) => k !== idx) }, indent };
+}
+
+/** 校验链接地址：仅允许 http(s) 与 mailto，返回 { ok, url, error } */
+export function validateLinkUrl(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return { ok: false, url: '', error: '请输入链接地址' };
+  if (/\s/.test(s)) return { ok: false, url: '', error: '链接地址不能包含空格' };
+  if (/^mailto:/i.test(s)) {
+    if (!/^mailto:[^@\s]+@[^@\s]+\.[^@\s]+/i.test(s)) {
+      return { ok: false, url: '', error: '邮件链接格式不正确（示例：mailto:name@example.com）' };
+    }
+    return { ok: true, url: s, error: '' };
+  }
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      if (!u.hostname || !/^[a-z0-9.-]+$/i.test(u.hostname) && !/^\[[0-9a-f:]+\]$/i.test(u.hostname)) {
+        return { ok: false, url: '', error: '链接地址格式不正确，请检查域名' };
+      }
+      return { ok: true, url: s, error: '' };
+    } catch (e) {
+      return { ok: false, url: '', error: '链接地址格式不正确（示例：https://example.com）' };
+    }
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) {
+    return { ok: false, url: '', error: '仅支持 http://、https:// 或 mailto: 开头的链接' };
+  }
+  return { ok: false, url: '', error: '链接地址需以 http://、https:// 或 mailto: 开头' };
+}
+
+/* ------------------------------------------------------------------ */
 /* HTML 词法分析                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -216,7 +384,7 @@ export function tokenizeHtml(html) {
 /* 行内 HTML 白名单清洗（Markdown → 编辑器模型）                          */
 /* ------------------------------------------------------------------ */
 
-const ALLOWED_INLINE = new Set(['strong', 'em', 's', 'u', 'code', 'a', 'br', 'img']);
+const ALLOWED_INLINE = new Set(['strong', 'em', 's', 'u', 'code', 'a', 'br', 'img', 'span']);
 
 function normalizeTag(tag) {
   switch (tag) {
@@ -227,6 +395,8 @@ function normalizeTag(tag) {
     case 'del':
     case 'strike':
       return 's';
+    case 'font':
+      return 'span';
     default:
       return tag;
   }
@@ -289,6 +459,15 @@ export function sanitizeInlineHtml(html) {
         const href = tk.attrs.href || '';
         if (isSafeHref(href)) {
           out += `<a href="${escapeAttr(href)}">`;
+          openStack.push({ tag, emitted: true });
+        } else {
+          openStack.push({ tag, emitted: false });
+        }
+      } else if (tag === 'span') {
+        // 仅保留经过校验的文字颜色，其余样式与属性全部丢弃
+        const color = styleColor(tk.attrs.style) || (tk.attrs.color ? normalizeColor(tk.attrs.color) : '');
+        if (color) {
+          out += `<span style="color:${color}">`;
           openStack.push({ tag, emitted: true });
         } else {
           openStack.push({ tag, emitted: false });
@@ -392,18 +571,32 @@ function parseTokenRange(tokens, start, end) {
       case 'heading_open': {
         const inline = tokens[i + 1];
         const level = Math.min(6, Math.max(1, parseInt(t.tag.slice(1), 10) || 1));
-        blocks.push({ type: 'heading', level, html: inlineToHtml(inline) });
+        const meta = defaultHeadingMeta();
+        let inlineToken = inline;
+        if (inline && Array.isArray(inline.children)) {
+          const idx = inline.children.findIndex((c) => c.type === 'html_inline' && isHeadingMetaComment(c.content));
+          if (idx >= 0) {
+            const parsed = parseHeadingMeta(inline.children[idx].content);
+            meta.align = parsed.align;
+            meta.highlight = parsed.highlight;
+            meta.highlightColor = parsed.highlightColor;
+            inlineToken = { ...inline, children: inline.children.filter((_, k) => k !== idx) };
+          }
+        }
+        blocks.push({ type: 'heading', level, html: inlineToHtml(inlineToken), ...meta });
         i += 3;
         break;
       }
       case 'paragraph_open': {
-        const inline = tokens[i + 1];
+        const extracted = extractIndentFromInline(tokens[i + 1]);
+        const inline = extracted.inline;
+        const indent = extracted.indent;
         const img = standaloneImage(inline);
         if (img) {
           blocks.push(imageBlockFromToken(img));
         } else {
           const html = inlineToHtml(inline);
-          if (html) blocks.push({ type: 'paragraph', html });
+          if (html) blocks.push(indent ? { type: 'paragraph', html, indent } : { type: 'paragraph', html });
         }
         i += 3;
         break;
@@ -451,7 +644,9 @@ function parseTokenRange(tokens, start, end) {
               else if (tokens[k].type === 'inline') inlines.push({ token: tokens[k], nested: nestedLevel > 0 });
             }
             if (inlines.length) {
-              let html = inlineToHtml(inlines[0].token);
+              const first = extractIndentFromInline(inlines[0].token);
+              let html = inlineToHtml(first.inline);
+              let indent = first.indent;
               let checked = null;
               const m = /^\[([ xX])\]\s+/.exec(html);
               if (m) {
@@ -459,10 +654,10 @@ function parseTokenRange(tokens, start, end) {
                 html = html.slice(m[0].length);
               }
               for (let n = 1; n < inlines.length; n += 1) {
-                const extra = inlineToHtml(inlines[n].token);
+                const extra = inlineToHtml(extractIndentFromInline(inlines[n].token).inline);
                 if (extra) html += `<br>${inlines[n].nested ? '· ' : ''}${extra}`;
               }
-              items.push({ html, checked });
+              items.push(indent ? { html, checked, indent } : { html, checked });
             } else {
               items.push({ html: '', checked: null });
             }
@@ -613,6 +808,8 @@ export function htmlToMarkdown(html) {
       out += wrapCodeSpan(content);
     } else if (item.kind === 'link') {
       out += `[${content}](${item.href})`;
+    } else if (item.kind === 'color') {
+      out += content ? `<span style="color:${item.color}">${content}</span>` : content;
     } else {
       out += content;
     }
@@ -651,6 +848,9 @@ export function htmlToMarkdown(html) {
           stack.push({ tag, kind: 'underline', start: out.length });
         } else if (tag === 'code') {
           stack.push({ tag, kind: 'code', start: out.length });
+        } else if (tag === 'span') {
+          const color = styleColor(tk.attrs.style) || normalizeColor(tk.attrs.color || '');
+          stack.push({ tag, kind: color ? 'color' : 'none', color, start: out.length });
         } else if (tag === 'a') {
           const href = tk.attrs.href || '';
           if (isSafeHref(href)) stack.push({ tag, kind: 'link', href, start: out.length });
@@ -708,12 +908,19 @@ export function serializeBlock(b) {
   switch (b.type) {
     case 'paragraph': {
       const text = htmlToMarkdown(b.html || '').trim();
-      return text ? escapeLineStart(text) : '';
+      if (!text) return '';
+      const indent = normalizeIndent(b.indent);
+      return escapeLineStart(indent ? `${text} ${buildIndentMetaComment(indent)}` : text);
     }
     case 'heading': {
       const level = Math.min(6, Math.max(1, b.level || 1));
       const text = htmlToMarkdown(b.html || '').trim();
-      return `${'#'.repeat(level)} ${text}`.trimEnd();
+      const meta = buildHeadingMetaComment({
+        align: HEADING_ALIGNS.includes(b.align) ? b.align : 'left',
+        highlight: b.highlight === true,
+        highlightColor: b.highlightColor
+      });
+      return `${`${'#'.repeat(level)} ${text}`.trimEnd()}${meta ? ` ${meta}` : ''}`;
     }
     case 'quote':
       return serializeQuoteBlock(b);
@@ -735,10 +942,12 @@ export function serializeBlock(b) {
       return items
         .map((it, i) => {
           const mdText = escapeLineStart(htmlToMarkdown(it.html || '').trim());
-          if (it.checked === true) return `- [x] ${mdText}`.trimEnd();
-          if (it.checked === false) return `- [ ] ${mdText}`.trimEnd();
+          const indent = normalizeIndent(it.indent);
+          const meta = indent ? ` ${buildIndentMetaComment(indent)}` : '';
+          if (it.checked === true) return `- [x] ${mdText}${meta}`.trimEnd();
+          if (it.checked === false) return `- [ ] ${mdText}${meta}`.trimEnd();
           const prefix = b.ordered ? `${i + 1}. ` : '- ';
-          return `${prefix}${mdText}`.trimEnd();
+          return `${prefix}${mdText}${meta}`.trimEnd();
         })
         .join('\n');
     }
