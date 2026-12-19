@@ -103,6 +103,7 @@ export class BlockEditor {
     this._panel = null;
     this._linkPopover = null;
     this._linkPopoverAnchor = null;
+    this.preview = false;
     this._bind();
     this.blocks = [this.makeParagraph()];
     this.renderAll();
@@ -192,8 +193,57 @@ export class BlockEditor {
     this.blocks = parsed.length ? this.normalizeBlocks(parsed) : [this.makeParagraph()];
     this.selectedId = null;
     this.activeId = null;
+    if (this.preview) this.setPreview(false);
     this.renderAll();
     this.resetHistory();
+  }
+
+  /* ============================== 编辑 / 预览形态 ============================== */
+
+  isPreview() {
+    return this.preview === true;
+  }
+
+  /** 切换编辑 / 预览（只读）形态：预览下不可编辑、隐藏图片等块的悬浮操作栏 */
+  setPreview(on) {
+    const next = Boolean(on);
+    if (next === this.preview) return;
+    if (next) {
+      this.flushActive();
+      this.flushHistoryCommit();
+      this.closeLinkPopover();
+      this.closeBlockPanel();
+      const ae = document.activeElement;
+      if (ae && this.mount.contains(ae) && typeof ae.blur === 'function') ae.blur();
+      this.selectedId = null;
+      this.mount.querySelectorAll('.blk.is-selected').forEach((el) => el.classList.remove('is-selected'));
+    }
+    this.preview = next;
+    this.mount.classList.toggle('is-preview', next);
+    this._applyPreviewDom();
+    try {
+      document.dispatchEvent(new CustomEvent('docdeck:previewchange', { detail: { preview: next } }));
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  /** 将只读状态同步到编辑区内所有可编辑节点 */
+  _applyPreviewDom() {
+    const on = this.preview === true;
+    this.mount.querySelectorAll('.blk-editable, .list-text').forEach((el) => {
+      el.contentEditable = on ? 'false' : 'true';
+    });
+    this.mount.querySelectorAll('.blk-table th, .blk-table td').forEach((el) => {
+      el.contentEditable = on ? 'false' : 'true';
+    });
+    this.mount.querySelectorAll('textarea.code-input').forEach((ta) => {
+      ta.readOnly = on;
+      ta.tabIndex = on ? -1 : 0;
+    });
+    this.mount.querySelectorAll('select[data-lang-select]').forEach((sel) => {
+      sel.disabled = on;
+    });
   }
 
   getBlocks() {
@@ -317,6 +367,7 @@ export class BlockEditor {
     this.mount.replaceChildren(frag);
     if (this.selectedId) this.setSelected(this.selectedId, false);
     if (opts.select) this.setSelected(opts.select, true);
+    if (this.preview) this._applyPreviewDom();
     if (opts.focus) this.applyFocus(opts.focus);
   }
 
@@ -910,6 +961,7 @@ export class BlockEditor {
       }
     };
     this._onDragOver = (e) => {
+      if (this.preview) return;
       if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) {
         e.preventDefault();
         e.dataTransfer.dropEffect = 'copy';
@@ -921,6 +973,7 @@ export class BlockEditor {
     };
     this._onDrop = (e) => {
       this.mount.classList.remove('is-dragover');
+      if (this.preview) return;
       if (!e.dataTransfer) return;
       const files = [...(e.dataTransfer.files || [])];
       if (!files.length) return;
@@ -994,6 +1047,7 @@ export class BlockEditor {
   /* ============================== 输入与变更 ============================== */
 
   _onInput(e) {
+    if (this.preview) return;
     const t = e.target;
     const unit = t && t.dataset ? t.dataset.unit : null;
     if (!unit) return;
@@ -1043,19 +1097,34 @@ export class BlockEditor {
   }
 
   _onChange(e) {
+    if (this.preview) return;
     const t = e.target;
     if (t && t.matches && t.matches('select[data-lang-select]')) {
       const wrap = t.closest('.blk-code');
       if (!wrap) return;
       const loc = this.locateBlock(wrap.dataset.id);
       if (!loc || loc.block.type !== 'code') return;
+      const scroller = this.scrollEl;
+      const keepTop = scroller ? scroller.scrollTop : 0;
+      const keepLeft = scroller ? scroller.scrollLeft : 0;
       this.beginStructure();
       loc.block.lang = t.value;
       const codeEl = wrap.querySelector('.code-hl code');
       if (codeEl) this.fillCodeElement(codeEl, loc.block);
-      this.endStructure({ notify: true });
+      // 仅更新代码内容与历史记录，不重建整个文档 DOM，保持当前滚动位置不变
+      this.pushHistory();
+      this.notifyChange();
       const ta = wrap.querySelector('.code-input');
       if (ta) ta.focus({ preventScroll: true });
+      if (scroller) {
+        scroller.scrollTop = keepTop;
+        scroller.scrollLeft = keepLeft;
+        requestAnimationFrame(() => {
+          if (!scroller.isConnected) return;
+          scroller.scrollTop = keepTop;
+          scroller.scrollLeft = keepLeft;
+        });
+      }
     }
   }
 
@@ -1094,7 +1163,7 @@ export class BlockEditor {
     if (link && this.mount.contains(link)) {
       e.preventDefault();
       const href = link.getAttribute('href') || '';
-      if (e.ctrlKey || e.metaKey) {
+      if (this.preview || e.ctrlKey || e.metaKey) {
         this.closeLinkPopover();
         this.openExternalLink(href);
       } else {
@@ -1102,6 +1171,9 @@ export class BlockEditor {
       }
       return;
     }
+
+    // 预览（只读）形态下屏蔽所有编辑类点击交互；图片双击放大仍可用
+    if (this.preview) return;
 
     // 任务勾选
     const taskBtn = t.closest('[data-task-toggle]');
@@ -1308,6 +1380,7 @@ export class BlockEditor {
   /* ============================== 键盘处理 ============================== */
 
   _onKeyDown(e) {
+    if (this.preview) return;
     if (e.isComposing || this._composing) return;
     const t = e.target;
     if (!t) return;
@@ -2084,6 +2157,7 @@ export class BlockEditor {
       headingHighlight: false,
       headingHighlightColor: DEFAULT_HEADING_HL
     };
+    if (this.preview) return base;
     const el = this.activeEditable();
     if (!el) return base;
     base.inEditable = true;
@@ -3042,6 +3116,10 @@ export class BlockEditor {
   /* ============================== 粘贴 ============================== */
 
   _onPaste(e) {
+    if (this.preview) {
+      e.preventDefault();
+      return;
+    }
     const t = e.target;
     const unit = t && t.dataset ? t.dataset.unit : null;
     if (unit === 'code') return; // 代码框使用原生纯文本粘贴

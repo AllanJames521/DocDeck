@@ -65,6 +65,10 @@ export class EditorToolbar {
         </button>
       </div>
       <div class="md-tb-spacer"></div>
+      <div class="md-mode-switch" role="group" aria-label="编辑与预览切换">
+        <button type="button" class="md-mode-btn is-active" data-mode="edit" aria-pressed="true" title="编辑模式：可正常编辑">${icon('pencil', 13)}<span>编辑</span></button>
+        <button type="button" class="md-mode-btn" data-mode="preview" aria-pressed="false" title="预览模式：只读不可编辑">${icon('eye', 13)}<span>预览</span></button>
+      </div>
       <button type="button" class="md-tb-copy" data-action="copy-all" title="一键复制整篇文档（Ctrl+Shift+C），粘贴到外部保留结构与格式">
         ${icon('copy', 14)}<span>复制全文</span>
       </button>`;
@@ -86,6 +90,7 @@ export class EditorToolbar {
     });
     const schedule = () => this.scheduleRefresh();
     document.addEventListener('selectionchange', schedule);
+    document.addEventListener('docdeck:previewchange', schedule);
     const mount = this.editor.mount;
     if (mount) {
       ['keyup', 'mouseup', 'focusin', 'input'].forEach((ev) => mount.addEventListener(ev, schedule, true));
@@ -104,7 +109,14 @@ export class EditorToolbar {
     if (!this.host) return;
     const st = this.editor.getFormatState();
     const ed = st.inEditable;
+    const preview = this.editor.isPreview();
     this.host.classList.toggle('is-disabled', !ed);
+    this.host.classList.toggle('is-preview', preview);
+    this.host.querySelectorAll('[data-mode]').forEach((b) => {
+      const on = (b.dataset.mode === 'preview') === preview;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
     const setActive = (sel, on) => {
       const el = this.host.querySelector(sel);
       if (el) {
@@ -150,6 +162,11 @@ export class EditorToolbar {
   }
 
   handleClick(btn) {
+    if (btn.dataset.mode) {
+      this.editor.setPreview(btn.dataset.mode === 'preview');
+      this.scheduleRefresh();
+      return;
+    }
     const cmd = btn.dataset.cmd;
     const action = btn.dataset.action;
     const st = this.editor.getFormatState();

@@ -537,9 +537,162 @@ module.exports = function runSmoke({ app, getWindow }) {
 
     await fire(`document.querySelector('.blk-image[data-id="${imageId}"] img').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));`);
     await waitFor("!!document.querySelector('#lightbox-root .lightbox')", 3000, '图片大图预览');
+    const lbInfo = await js(`
+      const ov = document.querySelector('.lightbox');
+      return {
+        hasIn: !!ov.querySelector('[data-zoom="in"]'),
+        hasOut: !!ov.querySelector('[data-zoom="out"]'),
+        outDisabled: ov.querySelector('[data-zoom="out"]').disabled,
+        pct: ov.querySelector('.lightbox-zoom-val').textContent.trim()
+      };
+    `);
+    assert(
+      lbInfo.hasIn && lbInfo.hasOut && lbInfo.outDisabled && lbInfo.pct === '100%',
+      `大图预览应包含加减缩放按钮与比例：${JSON.stringify(lbInfo)}`
+    );
+    await fire("document.querySelector('.lightbox [data-zoom=\"in\"]').click();");
+    await waitFor("document.querySelector('.lightbox-zoom-val').textContent.trim() === '125%'", 3000, '点击加号放大图片');
+    const pctWheel = await js(`
+      const ov = document.querySelector('.lightbox');
+      ov.dispatchEvent(new WheelEvent('wheel', { deltaY: -240, clientX: 400, clientY: 300, bubbles: true, cancelable: true }));
+      return {
+        pct: document.querySelector('.lightbox-zoom-val').textContent.trim(),
+        transform: document.querySelector('.lightbox-img').style.transform
+      };
+    `);
+    assert(parseInt(pctWheel.pct, 10) > 125, `鼠标滚轮应可放大图片：${JSON.stringify(pctWheel)}`);
+    assert(/scale\(/.test(pctWheel.transform), `缩放应应用到图片变换：${pctWheel.transform}`);
+    await fire("document.querySelector('.lightbox [data-zoom=\"out\"]').click();");
+    await waitFor(
+      `parseInt(document.querySelector('.lightbox-zoom-val').textContent, 10) < ${parseInt(pctWheel.pct, 10)}`,
+      3000,
+      '点击减号缩小图片'
+    );
+    await fire("document.querySelector('.lightbox [data-zoom=\"reset\"]').click();");
+    await waitFor("document.querySelector('.lightbox-zoom-val').textContent.trim() === '100%'", 3000, '恢复 100% 比例');
     await fire("document.querySelector('.lightbox-close').click();");
     await waitFor("!document.querySelector('#lightbox-root .lightbox')", 3000, '关闭大图预览');
-    log('PASS 图片：导入到 assets、插入、宽度/对齐调整、大图预览');
+    log('PASS 图片：导入到 assets、插入、宽度/对齐调整、大图预览（双击放大 / 滚轮缩放 / 加减按钮缩放）');
+
+    /* ---------- 11b. 代码块语言切换保持滚动位置 ---------- */
+    const langScroll = await js(`
+      const scroller = document.querySelector('#editor-scroll');
+      const wrap = document.querySelector('.blk-code[data-id="${codeId}"]');
+      const sel = wrap.querySelector('select[data-lang-select]');
+      window.__smokeCodeTa = wrap.querySelector('.code-input');
+      const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      scroller.scrollTop = Math.min(260, max);
+      const before = scroller.scrollTop;
+      sel.value = 'python';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      return {
+        max,
+        before,
+        after: scroller.scrollTop,
+        sameDom: document.querySelector('.blk-code[data-id="${codeId}"] .code-input') === window.__smokeCodeTa,
+        lang: document.querySelector('.blk-code[data-id="${codeId}"] select[data-lang-select]').value
+      };
+    `);
+    assert(langScroll.lang === 'python', `代码语言应切换为 python：${JSON.stringify(langScroll)}`);
+    assert(langScroll.sameDom, '切换代码语言不应重建编辑器 DOM');
+    assert(langScroll.before === langScroll.after, `切换语言后滚动位置应保持不变：${JSON.stringify(langScroll)}`);
+    await waitFor("window.__docdeckTest.editor.getMarkdown().indexOf('```python') >= 0", 3000, '代码语言写入 Markdown');
+    const scrollAfterRaf = await js(`
+      return new Promise((resolve) => requestAnimationFrame(() => {
+        const scroller = document.querySelector('#editor-scroll');
+        resolve({ top: scroller.scrollTop, before: ${langScroll.before} });
+      }));
+    `);
+    assert(scrollAfterRaf.top === scrollAfterRaf.before, `切换语言后下一帧滚动位置仍应保持不变：${JSON.stringify(scrollAfterRaf)}`);
+    const langRestored = await js(`
+      const scroller = document.querySelector('#editor-scroll');
+      const sel = document.querySelector('.blk-code[data-id="${codeId}"] select[data-lang-select]');
+      sel.value = 'javascript';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      return { top: scroller.scrollTop, lang: sel.value };
+    `);
+    assert(
+      langRestored.lang === 'javascript' && langRestored.top === langScroll.before,
+      `切换回 javascript 语言后仍在原位：${JSON.stringify(langRestored)}`
+    );
+    log('PASS 代码块语言切换：保持当前滚动位置不跳回顶部');
+
+    /* ---------- 11c. 编辑 / 预览形态切换 ---------- */
+    const modeUi = await js(`
+      const host = document.querySelector('#md-toolbar');
+      const sw = host.querySelector('.md-mode-switch');
+      const copy = host.querySelector('[data-action="copy-all"]');
+      const previewBtn = host.querySelector('[data-mode="preview"]');
+      const editBtn = host.querySelector('[data-mode="edit"]');
+      return {
+        exists: !!sw && !!previewBtn && !!editBtn,
+        adjacent: !!(sw && copy && sw.nextElementSibling === copy),
+        editActive: !!editBtn && editBtn.classList.contains('is-active') && editBtn.getAttribute('aria-pressed') === 'true'
+      };
+    `);
+    assert(modeUi.exists && modeUi.adjacent && modeUi.editActive, `工具栏应在复制全文左侧提供编辑/预览切换：${JSON.stringify(modeUi)}`);
+    await fire("document.querySelector('#md-toolbar [data-mode=\"preview\"]').click();");
+    await waitFor(
+      "window.__docdeckTest.editor.isPreview() === true && document.querySelector('#editor-mount').classList.contains('is-preview') && document.querySelector('#md-toolbar [data-mode=\"preview\"]').classList.contains('is-active') && document.querySelector('#md-toolbar [data-cmd=\"bold\"]').disabled === true",
+      3000,
+      '切换到预览形态'
+    );
+    const pvInfo = await js(`
+      const mount = document.querySelector('#editor-mount');
+      const eds = [...mount.querySelectorAll('.blk-editable, .list-text, .blk-table th, .blk-table td')];
+      const imgTool = mount.querySelector('.img-toolbar');
+      const gutter = mount.querySelector('.blk-gutter');
+      const ta = mount.querySelector('textarea.code-input');
+      const sel = mount.querySelector('select[data-lang-select]');
+      const host = document.querySelector('#md-toolbar');
+      const pbtn = host.querySelector('[data-mode="preview"]');
+      const ebtn = host.querySelector('[data-mode="edit"]');
+      return {
+        editableCount: eds.length,
+        allLocked: eds.every((el) => el.getAttribute('contenteditable') === 'false'),
+        taReadOnly: !!ta && ta.readOnly === true,
+        selDisabled: !!sel && sel.disabled === true,
+        imgToolDisplay: imgTool ? getComputedStyle(imgTool).display : 'missing',
+        gutterDisplay: gutter ? getComputedStyle(gutter).display : 'missing',
+        boldDisabled: host.querySelector('[data-cmd="bold"]').disabled === true,
+        previewActive: pbtn.classList.contains('is-active') && pbtn.getAttribute('aria-pressed') === 'true' && !ebtn.classList.contains('is-active')
+      };
+    `);
+    assert(pvInfo.editableCount > 0 && pvInfo.allLocked, `预览形态下文本块应不可编辑：${JSON.stringify(pvInfo)}`);
+    assert(pvInfo.taReadOnly, '预览形态下代码块输入框应为只读');
+    assert(pvInfo.selDisabled, '预览形态下代码语言下拉应禁用');
+    assert(pvInfo.imgToolDisplay === 'none', `预览形态下图片底部操作栏应始终隐藏：${pvInfo.imgToolDisplay}`);
+    assert(pvInfo.gutterDisplay === 'none', `预览形态下块插入按钮应隐藏：${pvInfo.gutterDisplay}`);
+    assert(pvInfo.boldDisabled && pvInfo.previewActive, `预览形态下格式按钮应禁用且预览按钮激活：${JSON.stringify(pvInfo)}`);
+
+    await fire(`document.querySelector('.blk-image[data-id="${imageId}"] img').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));`);
+    await waitFor("!!document.querySelector('#lightbox-root .lightbox')", 3000, '预览形态下双击图片放大');
+    await fire("document.querySelector('.lightbox-close').click();");
+    await waitFor("!document.querySelector('#lightbox-root .lightbox')", 3000, '关闭预览大图');
+
+    await fire("document.querySelector('#md-toolbar [data-mode=\"edit\"]').click();");
+    await waitFor(
+      "window.__docdeckTest.editor.isPreview() === false && !document.querySelector('#editor-mount').classList.contains('is-preview')",
+      3000,
+      '切回编辑形态'
+    );
+    const edBack = await js(`
+      const mount = document.querySelector('#editor-mount');
+      const first = mount.querySelector('.blk-editable');
+      first.focus();
+      window.__docdeckTest.toolbar.refresh();
+      return {
+        editable: first.getAttribute('contenteditable'),
+        taReadOnly: mount.querySelector('textarea.code-input').readOnly,
+        selDisabled: mount.querySelector('select[data-lang-select]').disabled,
+        boldEnabled: !document.querySelector('#md-toolbar [data-cmd="bold"]').disabled
+      };
+    `);
+    assert(
+      edBack.editable === 'true' && edBack.taReadOnly === false && edBack.selDisabled === false && edBack.boldEnabled,
+      `切回编辑形态后应恢复可编辑与工具栏按钮：${JSON.stringify(edBack)}`
+    );
+    log('PASS 编辑 / 预览形态切换：预览只读、隐藏图片操作栏、双击图片仍可放大');
 
     /* ---------- 10b. 工具栏：文字颜色、缩进、链接与复制全文 ---------- */
     const pId = await js(`

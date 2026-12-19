@@ -1400,3 +1400,59 @@ html[data-theme="dark"] .code-dots i {
   background: var(--danger-soft);
   color: var(--danger);
 }
+
+/* ============================== 预览（只读）形态 ============================== */
+
+.editor-mount.is-preview .blk-gutter,
+.editor-mount.is-preview .img-toolbar,
+.editor-mount.is-preview .code-actions,
+.editor-mount.is-preview .table-toolbar,
+.editor-mount.is-preview .hr-remove {
+  display: none !important;
+}
+.editor-mount.is-preview .blk-image:hover .img-frame,
+.editor-mount.is-preview .blk-image.is-selected .img-frame,
+.editor-mount.is-preview .blk-image:focus-visible .img-frame {
+  border-color: transparent;
+  box-shadow: none;
+}
+.editor-mount.is-preview .blk-image,
+.editor-mount.is-preview .blk-image .img-frame,
+.editor-mount.is-preview .blk-image .img-frame img {
+  cursor: zoom-in;
+}
+.editor-mount.is-preview .blk-editable,
+.editor-mount.is-preview .list-text,
+.editor-mount.is-preview .blk-table th,
+.editor-mount.is-preview .blk-table td {
+  cursor: default;
+  caret-color: transparent;
+}
+.editor-mount.is-preview .blk-editable::before,
+.editor-mount.is-preview .list-text::before {
+  display: none !important;
+  content: none !important;
+}
+.editor-mount.is-preview .blk-editable a[href],
+.editor-mount.is-preview .list-text a[href],
+.editor-mount.is-preview .blk-table th a[href],
+.editor-mount.is-preview .blk-table td a[href] {
+  cursor: pointer;
+}
+.editor-mount.is-preview .task-check {
+  pointer-events: none;
+}
+.editor-mount.is-preview .code-lang {
+  pointer-events: none;
+  cursor: default;
+  background-image: none;
+  padding-right: 6px;
+  opacity: 0.78;
+}
+.editor-mount.is-preview textarea.code-input {
+  cursor: default;
+  caret-color: transparent;
+}
+.editor-mount.is-preview .blk-hr {
+  pointer-events: none;
+}
